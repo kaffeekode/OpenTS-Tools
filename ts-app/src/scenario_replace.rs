@@ -218,7 +218,8 @@ impl App {
             });
             if t.scopes.len() > 1 {
                 ui.horizontal_wrapped(|ui| {
-                    ui.spacing_mut().item_spacing.x = GAP;
+                    ui.spacing_mut().item_spacing.x = 4.0;
+                    ui.spacing_mut().button_padding.x = 7.0;
                     ui.label(RichText::new(tr("Gilt für")).size(12.0).color(MUTED));
                     for (s, _) in &t.scopes {
                         if ui.selectable_label(scope == *s, scope_label(t, *s)).clicked() {
