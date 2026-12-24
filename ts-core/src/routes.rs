@@ -118,6 +118,15 @@ pub fn read_route_xml(route_file: &Path) -> std::io::Result<String> {
     Err(not_found())
 }
 
+/// The route in folder `dir`; `None` without readable route properties.
+pub(crate) fn route_info(dir: &Path, folder: String) -> Option<RouteInfo> {
+    let route_file = dir.join("RouteProperties.xml");
+    // Installed routes keep the file either loose or packed in the route's `.ap` archives.
+    let xml = read_route_xml(&route_file).ok()?;
+    let names = read_display_names(&xml).unwrap_or_default();
+    Some(RouteInfo { folder, route_file, names })
+}
+
 /// Lists every `Content\Routes\<id>` folder that has a `RouteProperties.xml` (loose or inside an `.ap`).
 /// Unreadable files are kept with an empty name list so they still show up.
 pub fn list_routes(railworks_root: &Path) -> Vec<RouteInfo> {
@@ -127,17 +136,7 @@ pub fn list_routes(railworks_root: &Path) -> Vec<RouteInfo> {
     };
     let mut routes: Vec<RouteInfo> = entries
         .flatten()
-        .filter_map(|entry| {
-            let route_file = entry.path().join("RouteProperties.xml");
-            // Installed routes keep the file either loose or packed in the route's `.ap` archives.
-            let xml = read_route_xml(&route_file).ok()?;
-            let names = read_display_names(&xml).unwrap_or_default();
-            Some(RouteInfo {
-                folder: entry.file_name().to_string_lossy().into_owned(),
-                route_file,
-                names,
-            })
-        })
+        .filter_map(|entry| route_info(&entry.path(), entry.file_name().to_string_lossy().into_owned()))
         .collect();
     routes.sort_by(|a, b| a.folder.cmp(&b.folder));
     routes

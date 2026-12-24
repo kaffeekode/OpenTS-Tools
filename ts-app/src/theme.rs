@@ -297,6 +297,8 @@ pub enum Icon {
     ChevronRight,
     ChevronLeft,
     Dots,
+    Eye,
+    EyeOff,
 }
 
 /// Draws `icon` into the square of side `size` centred in `rect`.
@@ -344,6 +346,13 @@ pub fn paint_icon(p: &egui::Painter, rect: egui::Rect, size: f32, icon: Icon, co
         }
         Icon::ChevronRight => line(&[(0.38, 0.25), (0.63, 0.5), (0.38, 0.75)]),
         Icon::ChevronLeft => line(&[(0.62, 0.25), (0.37, 0.5), (0.62, 0.75)]),
+        Icon::Eye | Icon::EyeOff => {
+            line(&[(0.05, 0.5), (0.27, 0.27), (0.5, 0.2), (0.73, 0.27), (0.95, 0.5), (0.73, 0.73), (0.5, 0.8), (0.27, 0.73), (0.05, 0.5)]);
+            p.circle_stroke(at(0.5, 0.5), 0.13 * size, stroke);
+            if matches!(icon, Icon::EyeOff) {
+                line(&[(0.15, 0.88), (0.85, 0.12)]);
+            }
+        }
         Icon::Dots => {
             for x in [0.2, 0.5, 0.8] {
                 p.circle_filled(at(x, 0.5), (0.08 * size).max(1.2), color);

@@ -29,6 +29,7 @@ const FILES: &[&str] = &[
     include_str!("../locales/route_edit.tsv"),
     include_str!("../locales/route_extra.tsv"),
     include_str!("../locales/route_missing_view.tsv"),
+    include_str!("../locales/route_park_view.tsv"),
     include_str!("../locales/route_view.tsv"),
     include_str!("../locales/scenario_details_view.tsv"),
     include_str!("../locales/scenario_editor_consists.tsv"),

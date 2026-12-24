@@ -43,8 +43,13 @@ pub fn report(asset: &str, hits: &[UsedIn]) -> String {
 /// `progress` is called with the place being read. Unreadable files are skipped.
 pub fn where_used(railworks: &Path, provider: &str, product: &str, blueprint: &str, serz: &Path, work: &Path, mut progress: impl FnMut(&str)) -> Vec<UsedIn> {
     let mut hits = Vec::new();
-    let routes = railworks.join("Content").join("Routes");
-    let mut route_dirs: Vec<_> = fs::read_dir(&routes).into_iter().flatten().flatten().map(|e| e.path()).filter(|p| p.is_dir()).collect();
+    // hidden routes use their assets all the same
+    let mut route_dirs: Vec<_> = [crate::route_park::active_dir(railworks), crate::route_park::parked_dir(railworks)]
+        .iter()
+        .flat_map(|d| fs::read_dir(d).into_iter().flatten().flatten())
+        .map(|e| e.path())
+        .filter(|p| p.is_dir())
+        .collect();
     route_dirs.sort();
     for route in route_dirs {
         let rname = route.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default();

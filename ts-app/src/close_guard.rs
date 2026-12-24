@@ -27,7 +27,7 @@ impl Drop for WriteJob {
     }
 }
 
-fn writing() -> bool {
+pub(crate) fn writing() -> bool {
     WRITERS.load(Ordering::SeqCst) > 0
 }
 
