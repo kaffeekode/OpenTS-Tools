@@ -1,0 +1,92 @@
+name: build
+
+# Every push to master and every pull request is built and tested.
+# "Run workflow" (manually, with "release" ticked) additionally creates a DRAFT release named after the date,
+# e.g. 2026.12.20, or 2026.12.20.2 for the second one on the same day. The pipeline sets the git tag (v2026.12.20)
+# itself. Nothing is published until you do it.
+on:
+  push:
+    branches: [master]
+  pull_request:
+  workflow_dispatch:
+    inputs:
+      release:
+        description: "Create a draft release with the Windows build"
+        type: boolean
+        default: false
+
+permissions:
+  contents: read
+
+jobs:
+  windows:
+    runs-on: windows-latest
+    outputs:
+      version: ${{ steps.version.outputs.version }}
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-tags: true
+          fetch-depth: 0
+      - name: Version from the date
+        id: version
+        shell: pwsh
+        run: |
+          $v = (Get-Date).ToUniversalTime().ToString("yyyy.MM.dd")
+          $n = 1
+          $candidate = $v
+          while (git tag --list "v$candidate") { $n++; $candidate = "$v.$n" }
+          "version=$candidate" | Out-File -Append -FilePath $env:GITHUB_OUTPUT
+          "OPENTS_VERSION=$candidate" | Out-File -Append -FilePath $env:GITHUB_ENV
+      - uses: Swatinem/rust-cache@v2
+      - name: Test
+        run: cargo test --release
+      - name: Build
+        run: cargo build --release -p ts-app
+      - name: Package
+        shell: pwsh
+        run: |
+          New-Item -ItemType Directory -Force dist | Out-Null
+          Copy-Item target\release\OpenTS-Tools.exe dist\
+          Copy-Item LICENSE, README.md dist\
+          python .github/third_party.py dist\THIRD-PARTY-LICENSES.txt
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          $zip = "OpenTS-Tools-${{ steps.version.outputs.version }}-windows-x64.zip"
+          Compress-Archive -Path dist\* -DestinationPath $zip -Force
+          # checksum file for the in-app updater: "<sha256 hex>  <file name>" per line, LF, no BOM
+          $hash = (Get-FileHash -Algorithm SHA256 $zip).Hash.ToLowerInvariant()
+          [System.IO.File]::WriteAllText("$PWD\SHA256SUMS.txt", "$hash  $zip`n", [System.Text.UTF8Encoding]::new($false))
+      - uses: actions/upload-artifact@v4
+        with:
+          name: OpenTS-Tools-windows-x64
+          path: |
+            OpenTS-Tools-*-windows-x64.zip
+            SHA256SUMS.txt
+
+  release:
+    if: github.event_name == 'workflow_dispatch' && inputs.release
+    needs: windows
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/download-artifact@v4
+        with:
+          name: OpenTS-Tools-windows-x64
+      - name: Set the tag
+        env:
+          VERSION: ${{ needs.windows.outputs.version }}
+        run: |
+          git config user.name "github-actions"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          git tag "v$VERSION" "$GITHUB_SHA"
+          git push origin "v$VERSION"
+      - name: Create draft release
+        env:
+          GH_TOKEN: ${{ github.token }}
+          VERSION: ${{ needs.windows.outputs.version }}
+        run: |
+          gh release create "v$VERSION" OpenTS-Tools-*-windows-x64.zip SHA256SUMS.txt \
+            --repo "$GITHUB_REPOSITORY" --verify-tag --draft --title "$VERSION" \
+            --notes "Unofficial build of $VERSION. Early development; read the Safety section of the README and try it on a copy of your data first."

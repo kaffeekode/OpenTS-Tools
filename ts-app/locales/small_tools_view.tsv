@@ -1,0 +1,45 @@
+{} Treffer	{} hits	{} résultats	{} risultati	{} resultados	{} treffers	Trafienia: {}	Найдено: {}
+Kleine Werkzeuge	Small tools	Petits outils	Piccoli strumenti	Herramientas pequeñas	Kleine hulpmiddelen	Małe narzędzia	Малые инструменты
+Nicht gegen einen echten RailWorks-Lauf geprüft.	Not checked against a real RailWorks run.	Non vérifié avec un vrai lancement de RailWorks.	Non verificato con un'esecuzione reale di RailWorks.	No comprobado con una ejecución real de RailWorks.	Niet getoetst aan een echte RailWorks-run.	Niesprawdzone w prawdziwym uruchomieniu RailWorks.	Не проверено в реальном запуске RailWorks.
+Laden	Load	Charger	Carica	Cargar	Laden	Wczytaj	Загрузить
+{} Zeilen	{} rows	{} lignes	{} righe	{} filas	{} rijen	Wiersze: {}	Строк: {}
+Öffnen	Open	Ouvrir	Apri	Abrir	Openen	Otwórz	Открыть
+Berichtsordner	Reports folder	Dossier des rapports	Cartella dei report	Carpeta de informes	Rapportenmap	Folder raportów	Папка отчётов
+.ap suchen / einzelne Datei entpacken	Search .ap / extract single file	Rechercher .ap / extraire un fichier	Cerca .ap / estrai singolo file	Buscar .ap / extraer un archivo	.ap zoeken / enkel bestand uitpakken	Szukaj .ap / wypakuj pojedynczy plik	Поиск .ap / извлечь один файл
+Ordner	Folder	Dossier	Cartella	Carpeta	Map	Folder	Папка
+Finde {}	Find {}	Trouver {}	Trova {}	Buscar {}	Zoek {}	Znajdź {}	Найти {}
+{} Dateien	{} files	{} fichiers	{} file	{} archivos	{} bestanden	Pliki: {}	Файлов: {}
+Name enthält	Name contains	Le nom contient	Il nome contiene	El nombre contiene	Naam bevat	Nazwa zawiera	Имя содержит
+In .ap suchen	Search in .ap	Rechercher dans .ap	Cerca in .ap	Buscar en .ap	Zoeken in .ap	Szukaj w .ap	Искать в .ap
+Suche läuft …	Searching …	Recherche en cours …	Ricerca in corso …	Buscando …	Zoeken …	Trwa wyszukiwanie …	Идёт поиск …
+Zielordner	Target folder	Dossier cible	Cartella di destinazione	Carpeta de destino	Doelmap	Folder docelowy	Целевая папка
+Entpacken	Extract	Extraire	Estrai	Extraer	Uitpakken	Wypakuj	Извлечь
+Entpackt: {}	Extracted: {}	Extrait : {}	Estratto: {}	Extraído: {}	Uitgepakt: {}	Wypakowano: {}	Извлечено: {}
+Erzeugen	Generate	Générer	Genera	Generar	Genereren	Generuj	Создать
+.dcsv-Datei	.dcsv file	Fichier .dcsv	File .dcsv	Archivo .dcsv	.dcsv-bestand	Plik .dcsv	Файл .dcsv
+Nachkommastellen	Decimal places	Décimales	Cifre decimali	Decimales	Decimalen	Miejsca po przecinku	Знаков после запятой
+Anwenden (mit Sicherung)	Apply (with backup)	Appliquer (avec sauvegarde)	Applica (con backup)	Aplicar (con copia de seguridad)	Toepassen (met back-up)	Zastosuj (z kopią zapasową)	Применить (с резервной копией)
+{} Zeilen gerundet, Sicherung angelegt	{} rows rounded, backup created	{} lignes arrondies, sauvegarde créée	{} righe arrotondate, backup creato	{} filas redondeadas, copia de seguridad creada	{} rijen afgerond, back-up aangemaakt	Zaokrąglono wierszy: {}, utworzono kopię zapasową	Округлено строк: {}, создана резервная копия
+Bild: 256*128, DXT1, 6 Mipmaps (.dds). Schreibt .TgPcDx und Metadata-.bin in den PreLoad-Ordner.	Image: 256*128, DXT1, 6 mipmaps (.dds). Writes .TgPcDx and Metadata .bin to the PreLoad folder.	Image : 256*128, DXT1, 6 mipmaps (.dds). Écrit .TgPcDx et Metadata .bin dans le dossier PreLoad.	Immagine: 256*128, DXT1, 6 mipmap (.dds). Scrive .TgPcDx e Metadata .bin nella cartella PreLoad.	Imagen: 256*128, DXT1, 6 mipmaps (.dds). Escribe .TgPcDx y Metadata .bin en la carpeta PreLoad.	Afbeelding: 256*128, DXT1, 6 mipmaps (.dds). Schrijft .TgPcDx en Metadata-.bin naar de PreLoad-map.	Obraz: 256*128, DXT1, 6 mipmap (.dds). Zapisuje .TgPcDx i Metadata .bin w folderze PreLoad.	Изображение: 256*128, DXT1, 6 мипмапов (.dds). Записывает .TgPcDx и Metadata .bin в папку PreLoad.
+.dds-Datei	.dds file	Fichier .dds	File .dds	Archivo .dds	.dds-bestand	Plik .dds	Файл .dds
+PreLoad-Ordner	PreLoad folder	Dossier PreLoad	Cartella PreLoad	Carpeta PreLoad	PreLoad-map	Folder PreLoad	Папка PreLoad
+Thumbnail-Name	Thumbnail name	Nom de la miniature	Nome miniatura	Nombre de la miniatura	Miniatuurnaam	Nazwa miniatury	Имя миниатюры
+Metadata-Name	Metadata name	Nom des métadonnées	Nome metadati	Nombre de metadatos	Metadatanaam	Nazwa metadanych	Имя метаданных
+Streckenname	Route name	Nom de la ligne	Nome del percorso	Nombre de la ruta	Routenaam	Nazwa trasy	Название маршрута
+Strecken-GUID	Route GUID	GUID de la ligne	GUID del percorso	GUID de la ruta	Route-GUID	GUID trasy	GUID маршрута
+Geschrieben: {} und {}	Written: {} and {}	Écrit : {} et {}	Scritto: {} e {}	Escrito: {} y {}	Geschreven: {} en {}	Zapisano: {} i {}	Записано: {} и {}
+Name	Name	Nom	Nome	Nombre	Naam	Nazwa	Имя
+Längengrad	Longitude	Longitude	Longitudine	Longitud	Lengtegraad	Długość geograficzna	Долгота
+Breitengrad	Latitude	Latitude	Latitudine	Latitud	Breedtegraad	Szerokość geograficzna	Широта
+US (Wetter/Produkt)	US (weather/product)	US (météo/produit)	US (meteo/prodotto)	US (clima/producto)	US (weer/product)	US (pogoda/produkt)	US (погода/продукт)
+Template geschrieben: {}	Template written: {}	Modèle écrit : {}	Modello scritto: {}	Plantilla escrita: {}	Sjabloon geschreven: {}	Zapisano szablon: {}	Шаблон записан: {}
+Streckenordner	Route folder	Dossier de la ligne	Cartella del percorso	Carpeta de la ruta	Routemap	Folder trasy	Папка маршрута
+Starten	Start	Lancer	Avvia	Iniciar	Starten	Uruchom	Запустить
+Wählen …	Choose …	Choisir …	Scegli …	Elegir …	Kiezen …	Wybierz …	Выбрать …
+Hinzufügen …	Add …	Ajouter …	Aggiungi …	Añadir …	Toevoegen …	Dodaj …	Добавить …
+Bitte einen Ordner unterhalb von Assets wählen.	Please choose a folder inside Assets.	Choisissez un dossier dans Assets.	Scegli una cartella dentro Assets.	Elige una carpeta dentro de Assets.	Kies een map binnen Assets.	Wybierz folder wewnątrz Assets.	Выберите папку внутри Assets.
+GUID erzeugen	Create GUID	Créer un GUID	Crea GUID	Crear GUID	GUID maken	Utwórz GUID	Создать GUID
+DCSV-Genauigkeit setzen	Set DCSV precision	Définir la précision DCSV	Imposta precisione DCSV	Fijar precisión DCSV	DCSV-precisie instellen	Ustaw precyzję DCSV	Задать точность DCSV
+Vorschau- und Ladebild einer Strecke	Route thumbnail and loading picture	Vignette et image de chargement d’une ligne	Miniatura e immagine di caricamento del percorso	Miniatura e imagen de carga de la ruta	Miniatuur en laadbeeld van een route	Miniatura i obraz ładowania trasy	Миниатюра и загрузочный экран маршрута
+Streckenvorlage	Route template	Modèle de ligne	Modello di percorso	Plantilla de ruta	Routesjabloon	Szablon trasy	Шаблон маршрута
+Vorlage erzeugen	Create template	Créer le modèle	Crea modello	Crear plantilla	Sjabloon maken	Utwórz szablon	Создать шаблон

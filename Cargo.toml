@@ -1,0 +1,17 @@
+[workspace]
+resolver = "2"
+members = ["ts-core", "ts-app"]
+
+[workspace.package]
+# the real version is the build date, see ts-app/build.rs
+version = "0.0.0"
+edition = "2021"
+license = "AGPL-3.0-only"
+authors = ["kaffeekode"]
+repository = "https://github.com/kaffeekode/OpenTS-Tools"
+
+[profile.dev]
+opt-level = 1
+
+[profile.dev.package."*"]
+opt-level = 3

@@ -1,0 +1,11 @@
+target/
+*.bak
+scratch/
+*.tmp
+*.log
+
+# opt-in test fixtures (third-party / original-tool data) are never committed
+testdata/
+
+# local developer helpers (not part of the project)
+tools/
