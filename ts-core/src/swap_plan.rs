@@ -354,6 +354,11 @@ impl PendingSwaps {
         1
     }
 
+    /// Number of undo steps.
+    pub fn step_count(&self) -> usize {
+        self.steps.len()
+    }
+
     /// Notes what kind a vehicle is that is to come in.
     pub fn know(&mut self, blueprint: &BlueprintRef, kind: VehicleKind) {
         self.kinds.insert(normalize(&blueprint.path()), kind);

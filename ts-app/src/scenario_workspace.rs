@@ -306,7 +306,12 @@ fn replaceable(consists: &[ScenarioConsist], blueprint: &BlueprintRef, pending: 
 
 /// The kind of a vehicle that is to come in, where the vehicle data know it.
 pub(crate) fn known_kind(cache: &vc::VehicleCache, bp: &BlueprintRef) -> Option<VehicleKind> {
-    match cache.find(bp).map(|x| x.class).unwrap_or_else(|| vc::guess_class(bp)) {
+    let found = cache.find(bp);
+    // what the blueprint itself says goes before what its class suggests
+    if let Some(v) = found.filter(|v| v.kind != VehicleKind::Unknown) {
+        return Some(v.kind);
+    }
+    match found.map(|x| x.class).unwrap_or_else(|| vc::guess_class(bp)) {
         VehicleClass::FreightWagon | VehicleClass::PassengerCoach => Some(VehicleKind::Wagon),
         VehicleClass::Tender => Some(VehicleKind::Tender),
         VehicleClass::Unknown => None,
@@ -509,9 +514,11 @@ impl App {
             Some(Act::InsertDrive(consist, pos, j)) if !saving => {
                 let bp = st.ed.consists.iter().flatten().find(|c| c.index == consist).and_then(|c| c.vehicles.iter().find(|v| v.pos == pos)).map(|v| v.blueprint.clone());
                 if let Some(bp) = bp {
-                    st.ed.ws.pend.mark_edit(consist, pos, &bp, |e| {
-                        e.drive = false;
-                        e.drive_new = Some(j);
+                    self.mark_checked(&mut st, folder, |_, st| {
+                        st.ed.ws.pend.mark_edit(consist, pos, &bp, |e| {
+                            e.drive = false;
+                            e.drive_new = Some(j);
+                        });
                     });
                 }
             }
@@ -521,7 +528,7 @@ impl App {
                 }
                 let bp = st.ed.consists.iter().flatten().find(|c| c.index == consist).and_then(|c| c.vehicles.iter().find(|v| v.pos == pos)).map(|v| v.blueprint.clone());
                 if let Some(bp) = bp {
-                    st.ed.ws.pend.mark_edit(consist, pos, &bp, |e| match a {
+                    self.mark_checked(&mut st, folder, |_, st| { st.ed.ws.pend.mark_edit(consist, pos, &bp, |e| match a {
                         Act::InsertChange(.., new) => {
                             if let Some(x) = e.add.get_mut(j) {
                                 *x = new;
@@ -532,13 +539,14 @@ impl App {
                                 e.flip_new.insert(j);
                             }
                         }
-                    });
+                    }); });
                 }
             }
             Some(Act::InsertRemove(consist, pos, j)) if !saving => {
                 st.ed.ws.new_sel = None;
                 let bp = st.ed.consists.iter().flatten().find(|c| c.index == consist).and_then(|c| c.vehicles.iter().find(|v| v.pos == pos)).map(|v| v.blueprint.clone());
                 if let Some(bp) = bp {
+                    self.mark_checked(&mut st, folder, |_, st| {
                     if st.ed.ws.pend.swaps().scenario().order.contains_key(&consist) {
                         st.ed.ws.pend.change(None, |m| {
                             if let Some(order) = m.order.get_mut(&consist) {
@@ -556,11 +564,12 @@ impl App {
                             e.flip_new = e.flip_new.iter().filter(|d| **d != j).map(|d| d - usize::from(*d > j)).collect();
                         }
                     });
+                    });
                 }
             }
-            Some(Act::Unassign(keys)) if !saving => {
+            Some(Act::Unassign(keys)) if !saving => self.mark_checked(&mut st, folder, |_, st| {
                 st.ed.ws.pend.unmark(&keys);
-            }
+            }),
             Some(Act::Delete(vehicles)) if !saving => self.mark_checked(&mut st, folder, |_, st| {
                 st.ed.ws.pend.mark_delete(&vehicles);
             }),

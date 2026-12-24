@@ -1474,7 +1474,7 @@ pub fn apply_marks_with(xml: &str, edits: &[(usize, usize, crate::swap_plan::Edi
     let inserts: Vec<(usize, usize, &crate::swap_plan::Edit)> = edits.iter().filter(|x| x.2.copies > 0 || !x.2.add.is_empty()).map(|x| (x.0, x.1, &x.2)).collect();
     let touched: std::collections::BTreeSet<usize> = inserts.iter().map(|x| x.0).chain(deletes.iter().map(|x| x.0)).collect();
     // the trains whose driver lists the number of every vehicle: the list is written anew at the end
-    let listed: Vec<usize> = touched.into_iter().filter(|c| driver_numbers(&out, *c).is_some()).collect();
+    let listed: Vec<usize> = touched.into_iter().filter(|c| driver_numbers(xml, *c).is_some()).collect();
     let mut rnd = crate::vehicle_swap::random_source();
     let mut order = inserts.clone();
     order.sort_by_key(|x| std::cmp::Reverse((x.0, x.1)));
@@ -2180,6 +2180,13 @@ mod apply_marks_tests {
         p.delete(&[(1, 2, b.clone())]);
         p.know(&edit("e.xml").old, VehicleKind::Engine);
         assert_eq!(p.check(&x), Ok(()));
+        // without the new loco the old one may not go any more
+        let mut q = p.clone();
+        q.edit(1, 2, &b, |e| {
+            e.add.clear();
+            e.drive_new = None;
+        });
+        assert!(q.check(&x).is_err());
         // the last vehicle but one goes and a new order puts what came in behind it to the front
         let mut marks = ScenarioMarks::default();
         marks.order.insert(1, vec![(2, 1), (1, 0), (3, 0)]);

@@ -479,6 +479,7 @@ impl App {
     pub(crate) fn mark_checked(&mut self, st: &mut ScenUi, folder: &str, f: impl FnOnce(&mut Self, &mut ScenUi)) {
         let xml = st.ed.extras.xml.clone();
         let generation = st.ed.ws.pend.generation();
+        let steps = st.ed.ws.pend.swaps().step_count();
         let fitted = !xml.is_empty() && st.ed.ws.pend.swaps().check(&xml).is_ok();
         f(self, st);
         if !fitted || st.ed.ws.pend.generation() == generation {
@@ -486,7 +487,8 @@ impl App {
         }
         if let Err(r) = st.ed.ws.pend.swaps().check(&xml) {
             let why = crate::scenario_vehicle_swap::refusal_text(folder, &r, st.ed.ws.pend.swaps().scenario());
-            st.ed.ws.pend.undo();
+            // one action may be several steps
+            while st.ed.ws.pend.swaps().step_count() > steps && st.ed.ws.pend.undo() {}
             st.ed.msg = Some((tf("Nicht vorgemerkt: {}", &[&why]), false));
         }
     }
