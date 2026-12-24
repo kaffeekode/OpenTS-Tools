@@ -37,7 +37,6 @@ impl App {
     /// Moves the routes and brings the lists up to date. Refuses as a whole while something could still write into them.
     pub(crate) fn park_routes(&mut self, folders: Vec<String>, hide: bool) {
         self.park.problem = None;
-        self.park.undo = None;
         if folders.is_empty() {
             return;
         }
@@ -45,6 +44,8 @@ impl App {
         let pend = &self.scen.ed.ws.pend;
         let refusal = if close_guard::writing() || pend.is_saving() {
             Some(tr("Es wird gerade noch geschrieben. Bitte warten und noch einmal versuchen."))
+        } else if touches_selected && self.checking {
+            Some(tr("Die Strecke wird gerade geprüft. Bitte gleich noch einmal."))
         } else if touches_selected && !pend.swaps().is_empty() {
             Some(tr("In dieser Strecke sind Änderungen vorgemerkt. Erst speichern oder verwerfen."))
         } else if self.ed.dirty && folders.iter().any(|f| self.ed.path.contains(f.as_str())) {
@@ -60,6 +61,7 @@ impl App {
             self.park.problem = Some(text);
             return;
         }
+        self.park.undo = None;
         let root = PathBuf::from(self.railworks.trim());
         let (mut moved, mut failed) = (Vec::new(), Vec::new());
         for folder in folders {
@@ -73,6 +75,7 @@ impl App {
                 ParkError::TargetExists => tr("Am Ziel gibt es schon einen Ordner mit diesem Namen."),
                 ParkError::Missing => tr("Der Ordner ist nicht mehr da."),
                 ParkError::BadName => tr("Ungültiger Ordnername."),
+                ParkError::Io(e) if e.kind() == std::io::ErrorKind::PermissionDenied => tr("Die Strecke wird gerade benutzt, etwa von einem anderen Programm oder einem Explorer-Fenster."),
                 ParkError::Io(e) => e.to_string(),
             };
             self.park.problem = Some(tf("{} nicht verschoben, erste: {}. {}", &[&failed.len(), folder, &why]));
@@ -90,10 +93,16 @@ impl App {
             self.confirm_delete = false;
             self.rmiss = Default::default();
         }
-        // both lists are read from the folders again
-        self.routes = list_routes(&root);
-        self.park.hidden = route_park::list_parked(&root);
-        self.start_route_health();
+        // the entries change lists with their new place; reading every route again takes seconds on a large installation
+        let (from, to, dir) = if hide { (&mut self.routes, &mut self.park.hidden, route_park::parked_dir(&root)) } else { (&mut self.park.hidden, &mut self.routes, route_park::active_dir(&root)) };
+        for folder in &moved {
+            if let Some(i) = from.iter().position(|r| &r.folder == folder) {
+                let mut route = from.remove(i);
+                route.route_file = dir.join(folder).join("RouteProperties.xml");
+                to.push(route);
+            }
+        }
+        to.sort_by(|a, b| a.folder.cmp(&b.folder));
         if !moved.is_empty() {
             self.park.undo = Some((moved, hide));
         }
@@ -149,6 +158,10 @@ impl App {
 
                 egui::Panel::bottom("park_actions").frame(egui::Frame::new()).show_separator_line(false).show(ui, |ui| {
                     ui.spacing_mut().item_spacing.y = 6.0;
+                    // the check is over: its message is out of date
+                    if !self.checking && self.park.problem.as_ref() == Some(&tr("Die Strecke wird gerade geprüft. Bitte gleich noch einmal.")) {
+                        self.park.problem = None;
+                    }
                     if let Some(problem) = &self.park.problem {
                         ui.label(RichText::new(problem).color(BAD).size(12.5));
                     }

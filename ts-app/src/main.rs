@@ -214,6 +214,8 @@ struct EditorState {
 /// Messages from background threads to the UI thread.
 enum Job {
     Routes(Vec<RouteInfo>),
+    /// The routes outside the game.
+    Hidden(Vec<RouteInfo>),
     Index(Result<Arc<AssetIndex>, String>, f32),
     Check(String, Result<(RouteReport, ContentReport), String>),
     Extra(String, Result<ExtraReport, String>),
@@ -445,10 +447,10 @@ impl App {
         }
         let root = PathBuf::from(self.railworks.trim());
         self.park = Default::default();
-        self.park.hidden = ts_core::route_park::list_parked(&root);
         self.status = i18n::tr("Routen werden geladen …");
         let tx = self.tx.clone();
         thread::spawn(move || {
+            let _ = tx.send(Job::Hidden(ts_core::route_park::list_parked(&root)));
             let _ = tx.send(Job::Routes(list_routes(&root)));
         });
     }
@@ -617,6 +619,7 @@ impl App {
     fn drain_jobs(&mut self) {
         while let Ok(job) = self.rx.try_recv() {
             match job {
+                Job::Hidden(routes) => self.park.hidden = routes,
                 Job::Routes(routes) => {
                     self.status = i18n::tf("{} Routen geladen.", &[&routes.len()]);
                     self.routes = routes;

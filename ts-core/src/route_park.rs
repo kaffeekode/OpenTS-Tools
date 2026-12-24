@@ -67,7 +67,17 @@ pub fn move_route(railworks: &Path, folder: &str, hide: bool) -> Result<(), Park
         Err(e) => return Err(ParkError::Io(e)),
     }
     fs::create_dir_all(&to).map_err(ParkError::Io)?;
-    fs::rename(&source, &target).map_err(ParkError::Io)
+    // the program itself or a virus scanner may have one of the files open for a moment
+    let mut tries = 0;
+    loop {
+        match fs::rename(&source, &target) {
+            Err(e) if e.kind() == io::ErrorKind::PermissionDenied && tries < 4 => {
+                tries += 1;
+                std::thread::sleep(std::time::Duration::from_millis(100));
+            }
+            done => return done.map_err(ParkError::Io),
+        }
+    }
 }
 
 /// Programs of the game that read the route folders.
