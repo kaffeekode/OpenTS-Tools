@@ -1,0 +1,43 @@
+Rollmaterial	Rolling stock	Matériel roulant	Materiale rotabile	Material rodante	Rijdend materieel	Tabor	Подвижной состав
+↻ Neu suchen	↻ Search again	↻ Rechercher à nouveau	↻ Cerca di nuovo	↻ Buscar de nuevo	↻ Opnieuw zoeken	↻ Szukaj ponownie	↻ Искать снова
+Ordner mit Consists und Fragmenten (PreLoad)	Folders with consists and fragments (PreLoad)	Dossiers avec compositions et fragments (PreLoad)	Cartelle con convogli e frammenti (PreLoad)	Carpetas con composiciones y fragmentos (PreLoad)	Mappen met samenstellingen en fragmenten (PreLoad)	Foldery ze składami i fragmentami (PreLoad)	Папки с составами и фрагментами (PreLoad)
+🔍  Ordner suchen …	🔍  Search folders …	🔍  Rechercher un dossier …	🔍  Cerca cartelle …	🔍  Buscar carpetas …	🔍  Mappen zoeken …	🔍  Szukaj folderów …	🔍  Поиск папок …
+Wähle links einen Ordner	Select a folder on the left	Sélectionnez un dossier à gauche	Seleziona una cartella a sinistra	Seleccione una carpeta a la izquierda	Kies links een map	Wybierz folder po lewej	Выберите папку слева
+Dann siehst du seine Consists und ob Fahrzeuge fehlen.	Then you will see its consists and whether vehicles are missing.	Vous verrez alors ses compositions et si des véhicules manquent.	Vedrai così i suoi convogli e se mancano dei veicoli.	Verá sus composiciones y si faltan vehículos.	Dan zie je de samenstellingen en of er voertuigen ontbreken.	Zobaczysz wtedy jego składy i informację, czy brakuje pojazdów.	Тогда вы увидите его составы и узнаете, не хватает ли транспорта.
+Asset-Index wird aufgebaut …	Building asset index …	Création de l'index des assets …	Creazione dell'indice degli asset …	Creando el índice de assets …	Asset-index wordt opgebouwd …	Budowanie indeksu assetów …	Построение индекса ассетов …
+Consists werden gelesen …	Reading consists …	Lecture des compositions …	Lettura dei convogli …	Leyendo composiciones …	Samenstellingen worden gelezen …	Wczytywanie składów …	Чтение составов …
+Asset-Index aufbauen	Build asset index	Créer l'index des assets	Crea indice degli asset	Crear índice de assets	Asset-index opbouwen	Zbuduj indeks assetów	Построить индекс ассетов
+{} Dateien	{} files	{} fichiers	{} file	{} archivos	{} bestanden	Plików: {}	Файлов: {}
+× {} mit fehlenden Fahrzeugen	× {} with missing vehicles	× {} avec véhicules manquants	× {} con veicoli mancanti	× {} con vehículos faltantes	× {} met ontbrekende voertuigen	× {} z brakującymi pojazdami	× {} с отсутствующим транспортом
+✓ Alle Fahrzeuge vorhanden	✓ All vehicles present	✓ Tous les véhicules sont présents	✓ Tutti i veicoli presenti	✓ Todos los vehículos presentes	✓ Alle voertuigen aanwezig	✓ Wszystkie pojazdy są obecne	✓ Весь транспорт на месте
+Bearbeiten · {}	Edit · {}	Modifier · {}	Modifica · {}	Editar · {}	Bewerken · {}	Edycja · {}	Правка · {}
+Änderungen werden mit .bak gesichert.	Changes are backed up with .bak.	Les modifications sont sauvegardées avec .bak.	Le modifiche vengono salvate con .bak.	Los cambios se respaldan con .bak.	Wijzigingen worden met .bak veiliggesteld.	Zmiany są zabezpieczane plikiem .bak.	Изменения сохраняются с резервной копией .bak.
+Name	Name	Nom	Nome	Nombre	Naam	Nazwa	Имя
+Drehen	Flip	Retourner	Inverti	Girar	Omkeren	Obróć	Развернуть
+Duplizieren	Duplicate	Dupliquer	Duplica	Duplicar	Dupliceren	Duplikuj	Дублировать
+Entfernen	Remove	Supprimer	Rimuovi	Quitar	Verwijderen	Usuń	Удалить
+(gedreht) 	(flipped) 	(retourné) 	(invertito) 	(girado) 	(omgekeerd) 	(obrócony) 	(развёрнут) 
+Fahrzeug anhängen: Provider\\Product\\Pfad\\Fahrzeug.xml	Append vehicle: Provider\\Product\\Path\\Vehicle.xml	Ajouter un véhicule : Provider\\Product\\Chemin\\Véhicule.xml	Aggiungi veicolo: Provider\\Product\\Percorso\\Veicolo.xml	Añadir vehículo: Provider\\Product\\Ruta\\Vehículo.xml	Voertuig toevoegen: Provider\\Product\\Pad\\Voertuig.xml	Dołącz pojazd: Provider\\Product\\Ścieżka\\Pojazd.xml	Добавить транспорт: Provider\\Product\\Путь\\Транспорт.xml
+Anhängen	Append	Ajouter	Aggiungi	Añadir	Toevoegen	Dołącz	Добавить
+Speichern	Save	Enregistrer	Salva	Guardar	Opslaan	Zapisz	Сохранить
+Abbrechen	Cancel	Annuler	Annulla	Cancelar	Annuleren	Anuluj	Отмена
+Datei wirklich löschen	Really delete file	Supprimer vraiment le fichier	Eliminare davvero il file	Eliminar el archivo definitivamente	Bestand echt verwijderen	Naprawdę usunąć plik	Действительно удалить файл
+Datei löschen …	Delete file …	Supprimer le fichier …	Elimina file …	Eliminar archivo …	Bestand verwijderen …	Usuń plik …	Удалить файл …
+Consist	Consist	Composition	Convoglio	Composición	Samenstelling	Skład	Состав
+Fragment	Fragment	Fragment	Frammento	Fragmento	Fragment	Fragment	Фрагмент
+(ohne Namen)	(unnamed)	(sans nom)	(senza nome)	(sin nombre)	(zonder naam)	(bez nazwy)	(без имени)
+{} Fahrzeuge	{} vehicles	{} véhicules	{} veicoli	{} vehículos	{} voertuigen	Pojazdów: {}	Транспорта: {}
+× {} fehlend	× {} missing	× {} manquant(s)	× {} mancanti	× {} faltantes	× {} ontbreekt	× brak: {}	× отсутствует: {}
+Lok: {} · {} · {}{}	Loco: {} · {} · {}{}	Loco : {} · {} · {}{}	Loco: {} · {} · {}{}	Loco: {} · {} · {}{}	Loc: {} · {} · {}{}	Lokomotywa: {} · {} · {}{}	Локомотив: {} · {} · {}{}
+ · fahrbar	 · drivable	 · pilotable	 · guidabile	 · conducible	 · bestuurbaar	 · prowadzalny	 · управляемый
+Bearbeiten	Edit	Modifier	Modifica	Editar	Bewerken	Edytuj	Править
+Fahrzeuge anzeigen	Show vehicles	Afficher les véhicules	Mostra veicoli	Mostrar vehículos	Voertuigen tonen	Pokaż pojazdy	Показать транспорт
+Suche PreLoad-Ordner …	Searching PreLoad folders …	Recherche des dossiers PreLoad …	Ricerca delle cartelle PreLoad …	Buscando carpetas PreLoad …	PreLoad-mappen zoeken …	Wyszukiwanie folderów PreLoad …	Поиск папок PreLoad …
+{} gelöscht.	{} deleted.	{} supprimé.	{} eliminato.	{} eliminado.	{} verwijderd.	Usunięto: {}.	Удалено: {}.
+{} gespeichert (Sicherung .bak).	{} saved (backup .bak).	{} enregistré (sauvegarde .bak).	{} salvato (backup .bak).	{} guardado (copia .bak).	{} opgeslagen (back-up .bak).	Zapisano: {} (kopia .bak).	Сохранено: {} (резервная копия .bak).
+Ordner werden gesucht …	Searching folders …	Recherche des dossiers …	Ricerca delle cartelle …	Buscando carpetas …	Mappen worden gezocht …	Wyszukiwanie folderów …	Идёт поиск папок …
+Keine Ordner gefunden	No folders found	Aucun dossier trouvé	Nessuna cartella trovata	No se encontraron carpetas	Geen mappen gevonden	Nie znaleziono folderów	Папки не найдены
+Zurück zur Liste	Back to the list	Retour à la liste	Torna all’elenco	Volver a la lista	Terug naar de lijst	Wróć do listy	Назад к списку
+Nach links	Move left	Vers la gauche	A sinistra	A la izquierda	Naar links	W lewo	Влево
+Nach rechts	Move right	Vers la droite	A destra	A la derecha	Naar rechts	W prawo	Вправо
+Nicht gespeicherte Änderungen verwerfen?	Discard unsaved changes?	Abandonner les modifications non enregistrées ?	Scartare le modifiche non salvate?	¿Descartar los cambios sin guardar?	Niet-opgeslagen wijzigingen verwerpen?	Odrzucić niezapisane zmiany?	Отменить несохранённые изменения?

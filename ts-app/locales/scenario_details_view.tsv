@@ -1,0 +1,30 @@
+Details …	Details …	Détails …	Dettagli …	Detalles …	Details …	Szczegóły …	Подробности …
+Zeigt Ladezustand, Startzeit, Ziel, Provider/Product, Nummer und mehr dieses Fahrzeugs (nur Ansicht, nichts wird geändert).	Shows load state, start time, destination, provider/product, number and more of this vehicle (view only, nothing is changed).	Affiche l'état de chargement, l'heure de départ, la destination, le provider/product, le numéro et plus pour ce véhicule (lecture seule, rien n'est modifié).	Mostra stato di carico, ora di partenza, destinazione, provider/product, numero e altro di questo veicolo (sola lettura, nulla viene modificato).	Muestra estado de carga, hora de inicio, destino, provider/product, número y más de este vehículo (solo lectura, no se cambia nada).	Toont laadstatus, starttijd, bestemming, provider/product, nummer en meer van dit voertuig (alleen weergave, er wordt niets gewijzigd).	Pokazuje stan załadunku, godzinę startu, cel, provider/product, numer i więcej dla tego pojazdu (tylko podgląd, nic nie jest zmieniane).	Показывает загрузку, время старта, пункт назначения, provider/product, номер и другое для этого транспорта (только просмотр, ничего не меняется).
+Arbeitsauftrag …	Work order …	Ordre de travail …	Ordine di lavoro …	Orden de trabajo …	Werkopdracht …	Zlecenie pracy …	Рабочее задание …
+Zeigt, welche Wagen die Züge aufnehmen und absetzen sollen (nur Ansicht).	Shows which wagons the trains are to pick up and drop off (view only).	Montre quels wagons les trains doivent prendre et déposer (lecture seule).	Mostra quali carri i treni devono prelevare e lasciare (sola lettura).	Muestra qué vagones deben recoger y dejar los trenes (solo lectura).	Toont welke wagens de treinen moeten ophalen en afzetten (alleen weergave).	Pokazuje, które wagony pociągi mają zabrać i odstawić (tylko podgląd).	Показывает, какие вагоны поезда должны забрать и оставить (только просмотр).
+Dieses Szenario hat keinen Arbeitsauftrag.	This scenario has no work order.	Ce scénario n'a pas d'ordre de travail.	Questo scenario non ha un ordine di lavoro.	Este escenario no tiene orden de trabajo.	Dit scenario heeft geen werkopdracht.	Ten scenariusz nie ma zlecenia pracy.	У этого сценария нет рабочего задания.
+ohne Fahrer (loser Consist)	no driver (loose consist)	sans conducteur (composition libre)	senza conducente (convoglio libero)	sin conductor (composición suelta)	zonder bestuurder (losse samenstelling)	bez maszynisty (luźny skład)	без машиниста (отдельный состав)
+Details · {}	Details · {}	Détails · {}	Dettagli · {}	Detalles · {}	Details · {}	Szczegóły · {}	Подробности · {}
+Zug {}	Train {}	Train {}	Treno {}	Tren {}	Trein {}	Pociąg {}	Поезд {}
+Arbeitsauftrag	Work order	Ordre de travail	Ordine di lavoro	Orden de trabajo	Werkopdracht	Zlecenie pracy	Рабочее задание
+Wagen, die ein Zug an einem Ort aufnehmen oder absetzen soll. Die Zeit ist die Fälligkeit nach dem Zugstart.	Wagons a train is to pick up or drop off at a place. The time is the due time after the train's start.	Wagons qu'un train doit prendre ou déposer à un endroit. L'heure est l'échéance après le départ du train.	Carri che un treno deve prelevare o lasciare in un luogo. L'ora è la scadenza dopo la partenza del treno.	Vagones que un tren debe recoger o dejar en un lugar. La hora es el plazo tras la salida del tren.	Wagens die een trein op een plaats moet ophalen of afzetten. De tijd is de uiterste tijd na de start van de trein.	Wagony, które pociąg ma zabrać lub odstawić w danym miejscu. Czas to termin po starcie pociągu.	Вагоны, которые поезд должен забрать или оставить в месте. Время — срок после старта поезда.
+Aufnehmen (hinten)	Pick up (rear)	Prendre (arrière)	Prelevare (in coda)	Recoger (atrás)	Ophalen (achteraan)	Zabrać (z tyłu)	Забрать (сзади)
+Aufnehmen (vorn)	Pick up (front)	Prendre (avant)	Prelevare (in testa)	Recoger (delante)	Ophalen (voorop)	Zabrać (z przodu)	Забрать (спереди)
+Absetzen	Drop off	Déposer	Lasciare	Dejar	Afzetten	Odstawić	Оставить
+{} Wagen: {}	{} wagons: {}	{} wagons : {}	{} carri: {}	{} vagones: {}	{} wagens: {}	{} wagonów: {}	{} вагонов: {}
+Art	Type	Type	Tipo	Tipo	Soort	Rodzaj	Вид
+Ladezustand	Load state	État de chargement	Stato di carico	Estado de carga	Laadstatus	Stan załadunku	Состояние загрузки
+Füllstand	Fill level	Niveau de remplissage	Livello di riempimento	Nivel de llenado	Vulstand	Poziom wypełnienia	Уровень заполнения
+Masse	Mass	Masse	Massa	Masa	Massa	Masa	Масса
+Name im Szenario	Name in scenario	Nom dans le scénario	Nome nello scenario	Nombre en el escenario	Naam in scenario	Nazwa w scenariuszu	Имя в сценарии
+Fahrer	Driver	Conducteur	Conducente	Conductor	Bestuurder	Maszynista	Машинист
+Dienstname	Service name	Nom du service	Nome del servizio	Nombre del servicio	Dienstnaam	Nazwa służby	Название рейса
+Ziel	Destination	Destination	Destinazione	Destino	Bestemming	Cel	Назначение
+Ankunft am Ziel	Arrival at destination	Arrivée à destination	Arrivo a destinazione	Llegada al destino	Aankomst op bestemming	Przyjazd do celu	Прибытие в пункт назначения
+Ja	Yes	Oui	Sì	Sí	Ja	Tak	Да
+Nein	No	Non	No	No	Nee	Nie	Нет
+Nicht beladen	Not loaded	Non chargé	Non carico	No cargado	Niet beladen	Niezaładowany	Не загружен
+Service Class	Service Class	Service Class	Service Class	Service Class	Service Class	Service Class	Service Class
+Gefahrene Lok	Driven loco	Loco conduite	Loco guidata	Locomotora conducida	Bestuurde loc	Prowadzona lokomotywa	Ведомый локомотив
+.ap	.ap	.ap	.ap	.ap	.ap	.ap	.ap
+Typ	Type	Type	Tipo	Tipo	Type	Typ	Тип

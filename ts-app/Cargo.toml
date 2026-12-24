@@ -1,0 +1,28 @@
+[package]
+name = "ts-app"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+authors.workspace = true
+repository.workspace = true
+
+[build-dependencies]
+# icon and version information of the .exe
+winresource = "0.1"
+
+[[bin]]
+name = "OpenTS-Tools"
+path = "src/main.rs"
+
+[features]
+# development builds only: the route map tab of the scenario workspace (see docs/plan-streckenkarte.md)
+dev = []
+
+[dependencies]
+eframe = "0.38.0"
+rfd = "0.18"
+raw-window-handle = "0.6"
+ts-core = { version = "0.0.0", path = "../ts-core" }
+# HTTPS for the opt-in updater: rustls with the ring provider (no OpenSSL; avoids aws-lc's C build)
+rustls = { version = "0.23.49", default-features = false, features = ["ring", "std", "tls12"] }
+ureq = { version = "3.6.0", default-features = false, features = ["rustls-no-provider", "rustls-webpki-roots"] }
