@@ -190,7 +190,7 @@ impl App {
         let prefs = self.provider_prefs();
         let scoped = prefs.mode != ProviderMode::All;
         let (cache, offered_gen) = self.offered_cache(&st.ed.ws.lib.extra.selection());
-        let scope = t.scope(st.ed.ws.scope);
+        let scope = t.scope(&st.ed.ws.scope, &st.ed.vehicles_sel);
         let (want, source) = self.ws_want(&mut st.ed.ws, &t.key, &t.old, t.kind);
         let mut done = false;
         // head: what is replaced, which vehicles a click changes
@@ -202,7 +202,7 @@ impl App {
                 } else if t.same { tf("Ersatz für {} × {}", &[&n, &t.name]) } else { tf("Ersatz für {} Fahrzeuge", &[&n]) };
                 let class = crate::vehicle_store::want_label(want);
                 let sub = if t.missing { tf("{} · nicht installiert", &[&class]) } else { format!("{class} · {}", t.old.provider) };
-                let room = if t.scopes.len() > 1 { (ui.available_width() - 260.0).max(120.0) } else { ui.available_width() };
+                let room = ui.available_width();
                 ui.allocate_ui_with_layout(vec2(room, 40.0), Layout::top_down(Align::Min), |ui| {
                     ui.spacing_mut().item_spacing.y = 2.0;
                     ui.add(egui::Label::new(RichText::new(title).size(15.0).strong().color(STRONG)).truncate()).on_hover_text(full_path(&t.old));
@@ -215,20 +215,18 @@ impl App {
                         }
                     });
                 }
-                if t.scopes.len() > 1 {
-                    ui.with_layout(Layout::right_to_left(Align::Min), |ui| {
-                        ui.spacing_mut().item_spacing.x = GAP;
-                        egui::ComboBox::from_id_salt("ws_scope").width(200.0).selected_text(scope_label(t, scope)).show_ui(ui, |ui| {
-                            for (s, _) in &t.scopes {
-                                if ui.selectable_label(scope == *s, scope_label(t, *s)).clicked() {
-                                    st.ed.ws.scope = *s;
-                                }
-                            }
-                        });
-                        ui.label(RichText::new(tr("Gilt für")).size(12.0).color(MUTED));
-                    });
-                }
             });
+            if t.scopes.len() > 1 {
+                ui.horizontal_wrapped(|ui| {
+                    ui.spacing_mut().item_spacing.x = GAP;
+                    ui.label(RichText::new(tr("Gilt für")).size(12.0).color(MUTED));
+                    for (s, _) in &t.scopes {
+                        if ui.selectable_label(scope == *s, scope_label(t, *s)).clicked() {
+                            st.ed.ws.scope = Some((st.ed.vehicles_sel.clone(), *s));
+                        }
+                    }
+                });
+            }
         });
         if let Some((done, total, progress)) = self.vehicle_scan_progress() {
             egui::Frame::new().inner_margin(Margin { left: 16, right: 16, top: 0, bottom: 8 }).show(ui, |ui| {

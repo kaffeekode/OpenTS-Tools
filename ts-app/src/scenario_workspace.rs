@@ -187,7 +187,7 @@ pub(crate) struct NavKeys {
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
 pub(crate) enum WsScope {
     Selection,
-    /// The smart default: every vehicle of the train with one of the selected blueprints.
+    /// The default for one selected vehicle: every vehicle of the train with its blueprint.
     #[default]
     Train,
     Scenario,
@@ -220,12 +220,15 @@ impl ReplTarget {
         self.scopes.iter().find(|(s, _)| *s == scope).or(self.scopes.first()).map(|(_, t)| t.as_slice()).unwrap_or_default()
     }
 
-    /// The scope in force: `chosen` when this target offers it.
-    pub fn scope(&self, chosen: WsScope) -> WsScope {
-        if self.scopes.iter().any(|(s, _)| *s == chosen) {
-            chosen
-        } else {
-            self.scopes.first().map(|(s, _)| *s).unwrap_or_default()
+    /// The scope in force: `chosen` when this target offers it for this selection.
+    pub fn scope(&self, chosen: &Option<(BTreeSet<usize>, WsScope)>, selected: &BTreeSet<usize>) -> WsScope {
+        let offered = |w: WsScope| self.scopes.iter().any(|(s, _)| *s == w);
+        // a choice holds as long as the selection it was made for; several selected vehicles mean just those
+        let default = if self.selected > 1 { WsScope::Selection } else { WsScope::Train };
+        match chosen {
+            Some((of, w)) if of == selected && offered(*w) => *w,
+            _ if offered(default) => default,
+            _ => self.scopes.first().map(|(s, _)| *s).unwrap_or_default(),
         }
     }
 }
@@ -239,7 +242,10 @@ type SuggestKey = (u64, u64, usize, u64, usize);
 pub(crate) struct WsState {
     /// Selected missing blueprint (normalised path) in the view "Alle fehlenden"; `None` = the first one.
     missing_sel: Option<String>,
-    pub scope: WsScope,
+    /// The "Gilt für" the user picked, with the selection it was picked for.
+    pub scope: Option<(BTreeSet<usize>, WsScope)>,
+    /// The head's "Speichern rückgängig" was clicked.
+    undo_wanted: bool,
     /// The train new vehicles are picked for; they go behind the last selected vehicle, else at its end.
     insert: Option<usize>,
     /// The selected vehicle that is still to be inserted: (train, anchor position, place in its list).
@@ -287,6 +293,27 @@ fn train_note(m: &ts_core::scenario_marks::ScenarioMarks, file: &[ScenarioConsis
 }
 
 /// Whether a new vehicle can be a driven one, as far as its class tells before it is written.
+/// The vehicles of `blueprint` a replacement in the whole scenario changes: not those of replaced or deleted trains and
+/// not the deleted ones (unless all are deleted: then the replacement brings them back).
+fn replaceable(consists: &[ScenarioConsist], blueprint: &BlueprintRef, pending: &PendingSwaps) -> Vec<Target> {
+    let mut all = vs::targets_using(consists, blueprint);
+    all.retain(|t| !pending.scenario().locked(t.consist));
+    if all.iter().any(|t| !pending.is_deleted(t.consist, t.pos)) {
+        all.retain(|t| !pending.is_deleted(t.consist, t.pos));
+    }
+    all
+}
+
+/// The kind of a vehicle that is to come in, where the vehicle data know it.
+pub(crate) fn known_kind(cache: &vc::VehicleCache, bp: &BlueprintRef) -> Option<VehicleKind> {
+    match cache.find(bp).map(|x| x.class).unwrap_or_else(|| vc::guess_class(bp)) {
+        VehicleClass::FreightWagon | VehicleClass::PassengerCoach => Some(VehicleKind::Wagon),
+        VehicleClass::Tender => Some(VehicleKind::Tender),
+        VehicleClass::Unknown => None,
+        _ => Some(VehicleKind::Engine),
+    }
+}
+
 fn may_drive(cache: &vc::VehicleCache, bp: &BlueprintRef) -> bool {
     let class = cache.find(bp).map(|x| x.class).unwrap_or_else(|| vc::guess_class(bp));
     !matches!(class, VehicleClass::FreightWagon | VehicleClass::PassengerCoach | VehicleClass::Tender)
@@ -454,8 +481,8 @@ impl App {
             let undoable = st.ed.undo.is_some() && (st.ed.ws.pend.swaps().is_empty() || st.ed.ws.pend.broken);
             let action = if undoable { Some(tr("Rückgängig")) } else { retry.then(|| tr("Erneut versuchen")) };
             let clicked = msg_bar_with(&mut f, &mut st.ed.msg, action.as_deref());
-            // undo belongs to the message of the save; once that is gone (closed, other action) so is the undo
-            if !st.ed.ws.pend.broken && (st.ed.msg.is_none() || st.ed.undo.as_ref().is_some_and(|(_, m)| st.ed.msg.as_ref().is_some_and(|(t, _)| t != m))) {
+            // undo belongs to the save: another action's message ends it, closing the message does not (the head keeps it)
+            if !st.ed.ws.pend.broken && st.ed.undo.as_ref().is_some_and(|(_, m)| st.ed.msg.as_ref().is_some_and(|(t, _)| t != m)) {
                 st.ed.undo = None;
             }
             if clicked && action.is_some() {
@@ -467,11 +494,15 @@ impl App {
             }
         }
         ui.allocate_rect(full, Sense::hover());
+        if std::mem::take(&mut st.ed.ws.undo_wanted) {
+            self.undo_swap(&mut st, folder);
+        }
         let saving = st.ed.ws.pend.is_saving();
         match act {
             Some(Act::Train(t)) => self.run_train(&mut st, folder, t),
             Some(Act::Assign(targets, new)) if !saving => self.ws_assign(&mut st, targets, new),
             Some(Act::Insert(t, new)) if !saving => {
+                self.know_vehicle(&mut st, &new);
                 st.ed.ws.pend.mark_edit(t.consist, t.pos, &t.old, |e| e.add.push(new));
             }
             Some(Act::InsertDone) => st.ed.ws.insert = None,
@@ -485,6 +516,9 @@ impl App {
                 }
             }
             Some(a @ (Act::InsertFlip(consist, pos, j) | Act::InsertChange(consist, pos, j, _))) if !saving => {
+                if let Act::InsertChange(.., new) = &a {
+                    self.know_vehicle(&mut st, new);
+                }
                 let bp = st.ed.consists.iter().flatten().find(|c| c.index == consist).and_then(|c| c.vehicles.iter().find(|v| v.pos == pos)).map(|v| v.blueprint.clone());
                 if let Some(bp) = bp {
                     st.ed.ws.pend.mark_edit(consist, pos, &bp, |e| match a {
@@ -724,7 +758,7 @@ impl App {
         st.ed.consist_sel = index;
         st.ed.vehicles_sel.clear();
         st.ed.vehicle_anchor = None;
-        st.ed.ws.scope = WsScope::default();
+        st.ed.ws.scope = None;
         st.ed.ws.unfolded.clear();
         if let (Some(i), Some(m)) = (index, missing) {
             if let Some(v) = consists.iter().find(|c| c.index == i).and_then(|c| c.vehicles.iter().find(|v| m.contains(&normalize(&v.blueprint.path())))) {
@@ -1013,6 +1047,10 @@ impl App {
         let mut extra_clicked = false;
         let mut right = ui.new_child(UiBuilder::new().max_rect(rect).layout(Layout::right_to_left(Align::Center)));
         save |= save_controls(&mut right, &mut st.ed.ws.pend);
+        if st.ed.undo.is_some() && st.ed.msg.is_none() && st.ed.ws.pend.swaps().is_empty() {
+            right.add_space(8.0);
+            st.ed.ws.undo_wanted |= right.add(egui::Button::new(RichText::new(format!("↶ {}", tr("Speichern rückgängig"))).color(ACCENT).size(12.5)).frame(false)).clicked();
+        }
         if let Some((text, tip, enabled)) = extra {
             right.add_space(8.0);
             let r = right.add_enabled(enabled, egui::Button::new(RichText::new(text).color(ACCENT).size(12.5)).frame(false));
@@ -1141,7 +1179,7 @@ impl App {
         for g in &groups {
             let key = normalize(&g.blueprint.path());
             // replaced and deleted trains take no vehicle marks
-            let targets: Vec<Target> = vs::targets_using(consists, &g.blueprint).into_iter().filter(|t| !pending.scenario().locked(t.consist)).collect();
+            let targets = replaceable(consists, &g.blueprint, &pending);
             let marked: Vec<&BlueprintRef> = targets.iter().filter_map(|t| pending.get(t.consist, t.pos).map(|a| &a.new)).collect();
             let all_marked = !marked.is_empty() && marked.len() == targets.len();
             let class = cache.find(&g.blueprint).map(|v| v.class).unwrap_or_else(|| vc::guess_class(&g.blueprint));
@@ -1209,7 +1247,7 @@ impl App {
                 selected: g.vehicles,
                 insert: None,
                 new_at: None,
-                scopes: vec![(WsScope::Scenario, vs::targets_using(consists, &g.blueprint).into_iter().filter(|t| !pending.scenario().locked(t.consist)).collect())],
+                scopes: vec![(WsScope::Scenario, replaceable(consists, &g.blueprint, &pending))],
             };
             act = self.replacement_panel(ui, st, &t, mark).or(act);
         }
@@ -1329,7 +1367,13 @@ impl App {
                 selected: selected.len(),
                 insert: None,
                 new_at: None,
-                scopes: scopes.iter().map(|(w, s)| (*w, vs::swap_targets(consists, c.index, &selected, *s).into_iter().filter(|t| !pending.scenario().locked(t.consist)).collect())).collect(),
+                scopes: scopes.iter().filter_map(|(w, s)| {
+                    let all: Vec<Target> = vs::swap_targets(consists, c.index, &selected, *s).into_iter().filter(|t| !pending.scenario().locked(t.consist)).collect();
+                    // deleted vehicles stay deleted; only a selection of nothing else is replaced anyway
+                    let live: Vec<Target> = all.iter().filter(|t| !pending.is_deleted(t.consist, t.pos)).cloned().collect();
+                    let targets = if live.is_empty() && *w == WsScope::Selection { all } else { live };
+                    (!targets.is_empty()).then_some((*w, targets))
+                }).collect(),
             }
         });
         // a selected vehicle that is still to be inserted is replaced like any other
@@ -1351,7 +1395,7 @@ impl App {
             })
         });
         let target = new_target.or(insert_target).or(replace_target);
-        let affected: HashSet<usize> = target.as_ref().map(|t| t.targets(t.scope(st.ed.ws.scope)).iter().filter(|x| x.consist == c.index).map(|x| x.pos).collect()).unwrap_or_default();
+        let affected: HashSet<usize> = target.as_ref().map(|t| t.targets(t.scope(&st.ed.ws.scope, &st.ed.vehicles_sel)).iter().filter(|x| x.consist == c.index).map(|x| x.pos).collect()).unwrap_or_default();
         // an inserted vehicle the player is to drive: (anchor position, place in its list)
         let drive_new = c.vehicles.iter().find_map(|v| pending.edit_of(c.index, v.pos).and_then(|e| e.drive_new).map(|j| (v.pos, j)));
         // the locomotive the player will drive after saving
@@ -1655,7 +1699,15 @@ impl App {
 
     /// A click on a replacement: marks `new` for `targets` (one undo step); in the view of all missing ones the
     /// selection moves on to the next blueprint without a mark.
+    /// Tells the marks what kind `new` is, so that their dry run can tell a locomotive from a wagon.
+    fn know_vehicle(&self, st: &mut ScenUi, new: &BlueprintRef) {
+        if let Some(kind) = known_kind(&self.vehicle_cache(), new) {
+            st.ed.ws.pend.know(new, kind);
+        }
+    }
+
     fn ws_assign(&mut self, st: &mut ScenUi, targets: Vec<Target>, new: BlueprintRef) {
+        self.know_vehicle(st, &new);
         st.ed.ws.pend.mark(&targets, &new);
         if st.ed.consist_sel.is_some() {
             return;

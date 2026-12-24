@@ -12,6 +12,7 @@ use crate::scenario_list_view::{dialog, poll_slot, to_msg, Page, ScenUi, Slot};
 use crate::scenario_vehicle_swap::SaveDone;
 use crate::theme::{self, *};
 use std::sync::atomic::{AtomicUsize, Ordering};
+use ts_core::scenario_consists::VehicleKind;
 use ts_core::route::BlueprintRef;
 use ts_core::scenario_consists::ScenarioConsist;
 use ts_core::scenario_marks::{ScenarioMarks, TrainOp};
@@ -87,6 +88,11 @@ impl PendingUi {
         self.changed(|s| s.assign(targets, new, Origin::Manual))
     }
 
+    /// Notes what kind a vehicle is that is to come in (for the dry run of the marks).
+    pub(crate) fn know(&mut self, blueprint: &BlueprintRef, kind: VehicleKind) {
+        self.swaps.know(blueprint, kind);
+    }
+
     /// Removes the marks of these vehicles (consist, position), as one undo step.
     pub(crate) fn unmark(&mut self, keys: &[(usize, usize)]) -> usize {
         self.changed(|s| s.unassign(keys))
@@ -122,7 +128,13 @@ impl PendingUi {
     pub(crate) fn suggest(&mut self, consists: &[ScenarioConsist], missing: &[MissingWant], cache: &VehicleCache, usage: &Usage) -> usize {
         let mut n = 0;
         self.changed(|s| {
-            n = plan::auto_assign(s, consists, missing, cache, usage).len();
+            let entered = plan::auto_assign(s, consists, missing, cache, usage);
+            for (_, new, _) in &entered {
+                if let Some(kind) = crate::scenario_workspace::known_kind(cache, new) {
+                    s.know(new, kind);
+                }
+            }
+            n = entered.len();
             n
         });
         n
