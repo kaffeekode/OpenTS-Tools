@@ -79,11 +79,12 @@ impl App {
     pub(crate) fn whats_new_dialog(&mut self, ctx: &egui::Context) {
         let Some(sections) = &self.whats_new else { return };
         let mut close = false;
-        let modal = egui::Modal::new(egui::Id::unique("whats_new_dialog")).show(ctx, |ui| {
-            ui.set_width(520.0_f32.min(ui.ctx().content_rect().width() - 60.0));
+        let frame = egui::Frame::popup(&ctx.global_style()).inner_margin(egui::Margin::symmetric(32, 28));
+        let modal = egui::Modal::new(egui::Id::unique("whats_new_dialog")).frame(frame).show(ctx, |ui| {
+            ui.set_width(520.0_f32.min(ui.ctx().content_rect().width() - 100.0));
             let title = sections.first().map(|s| tf("Neu in Version {}", &[&s.version])).unwrap_or_default();
             ui.label(RichText::new(title).size(20.0).strong());
-            let height = (ui.ctx().content_rect().height() - 190.0).max(120.0);
+            let height = (ui.ctx().content_rect().height() - 220.0).max(120.0);
             egui::ScrollArea::vertical().max_height(height).show(ui, |ui| {
                 for (i, s) in sections.iter().enumerate() {
                     if i > 0 {
