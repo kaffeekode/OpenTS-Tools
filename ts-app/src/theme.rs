@@ -21,6 +21,8 @@ pub const SEL: Color32 = Color32::from_rgb(30, 40, 66);
 pub const HAIRLINE: Color32 = Color32::from_rgb(36, 41, 54);
 
 pub fn apply(ctx: &egui::Context) {
+    // The app has one dark design; without this, Windows in light mode selects egui's light default style.
+    ctx.set_theme(egui::Theme::Dark);
     let mut v = egui::Visuals::dark();
     v.panel_fill = PANEL;
     v.window_fill = CARD;
@@ -518,5 +520,18 @@ mod tests {
         assert_eq!(joined(&fit_path("P", "Q", "a/b.xml", 50)), "P\\Q\\a\\b");
         assert_eq!(joined(&fit_path("P", "Q", "b.xml", 50)), "P\\Q\\b");
         assert!(fit_path(p, q, id, 30).iter().map(|(t, _)| t.chars().count()).sum::<usize>() <= 30);
+    }
+
+    /// Windows in light mode must not switch the app to egui's default light style.
+    #[test]
+    fn stays_dark_when_windows_is_light() {
+        let ctx = egui::Context::default();
+        apply(&ctx);
+        let input = egui::RawInput { system_theme: Some(egui::Theme::Light), ..Default::default() };
+        let _ = ctx.run_ui(input, |_| {});
+        let style = ctx.global_style();
+        assert!(style.visuals.dark_mode);
+        assert_eq!(style.visuals.extreme_bg_color, BG);
+        assert_eq!(style.text_styles[&egui::TextStyle::Body].size, 14.5);
     }
 }
