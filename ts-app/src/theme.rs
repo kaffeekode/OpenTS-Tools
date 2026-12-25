@@ -9,13 +9,13 @@ pub const CARD: Color32 = Color32::from_rgb(27, 31, 41);
 pub const CARD_HOVER: Color32 = Color32::from_rgb(33, 38, 50);
 pub const BORDER: Color32 = Color32::from_rgb(42, 48, 62);
 pub const TEXT: Color32 = Color32::from_rgb(228, 232, 240);
-pub const MUTED: Color32 = Color32::from_rgb(137, 146, 165);
+pub const MUTED: Color32 = Color32::from_rgb(146, 155, 174);
 pub const ACCENT: Color32 = Color32::from_rgb(96, 142, 255);
 pub const ACCENT_SOFT: Color32 = Color32::from_rgb(34, 46, 80);
 pub const OK: Color32 = Color32::from_rgb(76, 198, 130);
 pub const WARN: Color32 = Color32::from_rgb(240, 186, 82);
 pub const BAD: Color32 = Color32::from_rgb(243, 100, 100);
-/// Selected table row (TEXT on it 11.9:1, MUTED 4.67:1).
+/// Selected table row (TEXT on it 11.9:1, MUTED 5.2:1).
 pub const SEL: Color32 = Color32::from_rgb(30, 40, 66);
 /// 1 px dividers between rows, columns and panes.
 pub const HAIRLINE: Color32 = Color32::from_rgb(36, 41, 54);
@@ -523,6 +523,24 @@ mod tests {
     }
 
     /// Windows in light mode must not switch the app to egui's default light style.
+    #[test]
+    fn text_colours_have_enough_contrast() {
+        let luminance = |c: Color32| {
+            let part = |v: u8| {
+                let v = f32::from(v) / 255.0;
+                if v <= 0.04045 { v / 12.92 } else { ((v + 0.055) / 1.055).powf(2.4) }
+            };
+            0.2126 * part(c.r()) + 0.7152 * part(c.g()) + 0.0722 * part(c.b())
+        };
+        for fg in [TEXT, MUTED, ACCENT, OK, WARN, BAD] {
+            for bg in [BG, SIDEBAR, PANEL, CARD, CARD_HOVER, SEL] {
+                let ratio = (luminance(fg) + 0.05) / (luminance(bg) + 0.05);
+                assert!(ratio >= 4.5, "{fg:?} on {bg:?}: {ratio:.2}");
+            }
+        }
+        assert!((luminance(MUTED) + 0.05) / (luminance(ACCENT_SOFT) + 0.05) >= 4.5);
+    }
+
     #[test]
     fn stays_dark_when_windows_is_light() {
         let ctx = egui::Context::default();
