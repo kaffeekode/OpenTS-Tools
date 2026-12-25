@@ -110,6 +110,29 @@ fn ticks_selection(ticks: &BTreeMap<String, String>) -> Vec<String> {
     ticks.iter().filter(|(k, _)| k.split_once('\\').is_none_or(|(prov, _)| !ticks.contains_key(prov))).map(|(_, v)| v.clone()).collect()
 }
 
+/// Ticks or unticks one package. A ticked provider stands for all its packages: unticking one of them keeps the
+/// others ticked one by one, and ticking the last missing one makes it the whole provider again.
+fn tick_product(ticks: &mut BTreeMap<String, String>, provider: &str, products: &[(String, usize)], product: &str, on: bool) {
+    let pk = provider.to_lowercase();
+    let key = |x: &str| format!("{pk}\\{}", x.to_lowercase());
+    if ticks.remove(&pk).is_some() {
+        for (x, _) in products {
+            ticks.insert(key(x), format!("{provider}\\{x}"));
+        }
+    }
+    if on {
+        ticks.insert(key(product), format!("{provider}\\{product}"));
+        if products.iter().all(|(x, _)| ticks.contains_key(&key(x))) {
+            for (x, _) in products {
+                ticks.remove(&key(x));
+            }
+            ticks.insert(pk, provider.to_string());
+        }
+    } else {
+        ticks.remove(&key(product));
+    }
+}
+
 /// The providers the workspace offers: `None` = every loaded one (mode "all"), else the template (mode "template"
 /// only) together with the providers added for the open scenario.
 pub(crate) fn effective_providers(mode: ProviderMode, template: &[String], extras: &[String]) -> Option<Vec<String>> {
@@ -237,6 +260,17 @@ pub(crate) fn room_below(ui: &egui::Ui, reserve: f32) -> f32 {
     (ui.clip_rect().bottom() - ui.cursor().top() - reserve).max(120.0)
 }
 
+/// A ticked row that cannot be changed here (it comes from the template). Only the box is greyed out:
+/// the text stays readable.
+fn covered_row(ui: &mut egui::Ui, text: RichText) -> egui::Response {
+    ui.horizontal(|ui| {
+        ui.spacing_mut().item_spacing.x = ui.spacing().icon_spacing;
+        ui.add_enabled(false, egui::Checkbox::without_text(&mut true));
+        ui.label(text)
+    })
+    .inner
+}
+
 /// Search, all/none, count and the provider rows with their products (`cached`: vehicles in the cache per lower-case
 /// provider). Entries covered by `locked` (lower case) show ticked and cannot be changed. The rows scroll within
 /// `max_height`; `f32::INFINITY` lets them fill the remaining height (in a dialog).
@@ -256,7 +290,7 @@ pub(crate) fn checklist(ui: &mut egui::Ui, id: &str, list: &[ProviderEntry], c: 
                 c.ticks.retain(|k, _| *k != p.provider.to_lowercase() && !k.starts_with(&pre));
             }
         }
-        ui.label(RichText::new(tf("{} Anbieter mit Fahrzeug-Ordnern, {} angekreuzt", &[&list.len(), &c.ticks.len()])).color(MUTED).size(12.0));
+        ui.label(RichText::new(tf("{} Anbieter mit Fahrzeug-Ordnern, {} angekreuzt", &[&list.len(), &c.ticks.keys().map(|k| k.split('\\').next().unwrap_or(k)).collect::<BTreeSet<_>>().len()])).color(MUTED).size(12.0));
     });
     ui.add_space(4.0);
     egui::ScrollArea::vertical().id_salt(id).max_height(max_height).auto_shrink([false, max_height.is_finite()]).show(ui, |ui| {
@@ -265,14 +299,19 @@ pub(crate) fn checklist(ui: &mut egui::Ui, id: &str, list: &[ProviderEntry], c: 
             let fixed = locked.contains(&pk);
             ui.horizontal(|ui| {
                 let mut on = fixed || c.ticks.contains_key(&pk);
-                let r = ui.add_enabled_ui(!fixed, |ui| ui.checkbox(&mut on, RichText::new(&p.provider).strong())).inner;
                 if fixed {
-                    r.on_disabled_hover_text(tr("Aus der Vorlage"));
-                } else if r.changed() {
-                    if on {
-                        c.ticks.insert(pk.clone(), p.provider.clone());
-                    } else {
-                        c.ticks.remove(&pk);
+                    covered_row(ui, RichText::new(&p.provider).strong()).on_hover_text(tr("Aus der Vorlage"));
+                } else {
+                    // a dash while only some packages are ticked; a click then takes all of them
+                    let pre = format!("{pk}\\");
+                    let partly = !on && c.ticks.keys().any(|k| k.starts_with(&pre));
+                    if ui.add(egui::Checkbox::new(&mut on, RichText::new(&p.provider).strong()).indeterminate(partly)).changed() {
+                        c.ticks.retain(|k, _| !k.starts_with(&pre));
+                        if on {
+                            c.ticks.insert(pk.clone(), p.provider.clone());
+                        } else {
+                            c.ticks.remove(&pk);
+                        }
                     }
                 }
                 let mut info = tf("{} Dateien", &[&p.files()]);
@@ -292,21 +331,18 @@ pub(crate) fn checklist(ui: &mut egui::Ui, id: &str, list: &[ProviderEntry], c: 
                 }
             });
             if c.expanded.contains(&pk) {
-                let whole = fixed || c.ticks.contains_key(&pk);
+                let whole = c.ticks.contains_key(&pk);
                 ui.indent((id, &pk), |ui| {
                     for (prod, n) in &p.products {
                         let k = format!("{pk}\\{}", prod.to_lowercase());
                         let fixed = locked.contains(&k);
                         let mut on = whole || fixed || c.ticks.contains_key(&k);
-                        ui.add_enabled_ui(!whole && !fixed, |ui| {
-                            if ui.checkbox(&mut on, format!("{prod}  ·  {}", tf("{} Dateien", &[n]))).changed() {
-                                if on {
-                                    c.ticks.insert(k.clone(), format!("{}\\{prod}", p.provider));
-                                } else {
-                                    c.ticks.remove(&k);
-                                }
-                            }
-                        });
+                        let text = format!("{prod}  ·  {}", tf("{} Dateien", &[n]));
+                        if fixed || locked.contains(&pk) {
+                            covered_row(ui, RichText::new(text).color(MUTED)).on_hover_text(tr("Aus der Vorlage"));
+                        } else if ui.checkbox(&mut on, text).changed() {
+                            tick_product(&mut c.ticks, &p.provider, &p.products, prod, on);
+                        }
                     }
                 });
             }
@@ -654,6 +690,17 @@ mod tests {
 
     fn v(x: &[&str]) -> Vec<String> {
         x.iter().map(|s| s.to_string()).collect()
+    }
+
+    #[test]
+    fn one_package_of_a_ticked_provider_can_be_unticked() {
+        let products = vec![("A".to_string(), 1), ("B".to_string(), 2), ("C".to_string(), 3)];
+        let mut c = Checklist::default();
+        c.add(&["Prov".to_string()]);
+        tick_product(&mut c.ticks, "Prov", &products, "B", false);
+        assert_eq!(c.selection(), ["Prov\\A", "Prov\\C"]);
+        tick_product(&mut c.ticks, "Prov", &products, "B", true);
+        assert_eq!(c.selection(), ["Prov"]);
     }
 
     #[test]
