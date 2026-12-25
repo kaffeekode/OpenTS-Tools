@@ -68,6 +68,7 @@ pub mod vehicle_cache;
 pub mod update;
 pub mod multi_replace;
 pub mod trackmap;
+pub mod train_sets;
 
 use std::path::{Path, PathBuf};
 
