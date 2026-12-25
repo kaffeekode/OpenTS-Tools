@@ -18,7 +18,7 @@ use crate::i18n::{tf, tr};
 use crate::scenario_list_view::{parse_bp, ScenUi};
 use crate::scenario_workspace::{elided, full_path, open_blueprint_folder, quiet, readable_name, scroll_into_view, step_index, Act, ReplTarget, WsScope, GAP};
 use crate::theme::*;
-use crate::vehicle_store::{checklist, effective_providers, Checklist, ProviderMode};
+use crate::vehicle_store::{checklist, effective_providers, room_below, Checklist, ProviderMode};
 use eframe::egui::{pos2, vec2, Align, Layout, Margin, Rect, Sense};
 use std::collections::BTreeSet;
 use ts_core::assets::normalize;
@@ -26,8 +26,6 @@ use ts_core::vehicle_cache as vc;
 
 /// Rows of the list.
 const ROW: f32 = 40.0;
-/// Rows shown before the list scrolls.
-const MAX_ROWS: usize = 8;
 /// The panel is at most this wide.
 const PANEL_W: f32 = 760.0;
 /// The panel is not made narrower than this to give the pictures room.
@@ -247,13 +245,11 @@ impl App {
         let panel_open = if scoped { st.ed.ws.lib.extra_open } else { self.provider_panel_open() };
         if panel_open {
             egui::Frame::new().inner_margin(Margin { left: 16, right: 16, top: 0, bottom: 12 }).show(ui, |ui| {
-                egui::ScrollArea::vertical().id_salt("ws_providers").max_height(MAX_ROWS as f32 * ROW).show(ui, |ui| {
-                    if scoped {
-                        self.extras_panel(ui, &mut st.ed.ws.lib, &prefs.template, prefs.mode);
-                    } else {
-                        self.provider_panel(ui, false);
-                    }
-                });
+                if scoped {
+                    self.extras_panel(ui, &mut st.ed.ws.lib, &prefs.template, prefs.mode);
+                } else {
+                    self.provider_panel(ui, false);
+                }
             });
         } else if cache.selection.is_empty() {
             egui::Frame::new().inner_margin(Margin { left: 16, right: 16, top: 0, bottom: 12 }).show(ui, |ui| {
@@ -356,10 +352,11 @@ impl App {
             lib.hl = step_index(&can, lib.hl, keys.cand_step);
         }
         let hl = lib.hl.filter(|_| searching);
-        let mut scroll = egui::ScrollArea::vertical().id_salt("ws_candidates").max_height(MAX_ROWS as f32 * ROW).auto_shrink([false, true]);
+        let height = room_below(ui, 60.0);
+        let mut scroll = egui::ScrollArea::vertical().id_salt("ws_candidates").max_height(height).auto_shrink([false, true]);
         if let (true, Some(h)) = (moved, hl) {
             let (offset, view_h) = lib.cand_scroll;
-            let view_h = if view_h > 0.0 { view_h } else { MAX_ROWS as f32 * ROW };
+            let view_h = if view_h > 0.0 { view_h } else { height };
             scroll = scroll.vertical_scroll_offset(scroll_into_view(offset, view_h, h as f32 * ROW, ROW));
         }
         let empty_note = empty_hint(&lib.query, !lib.same_only, provider_link);
@@ -508,7 +505,7 @@ impl App {
         let ticks = lib.first_ticks.get_or_insert_with(|| if mode == ProviderMode::Empty { BTreeSet::new() } else { own.clone() });
         let mut list: Vec<&ts_core::vehicle_cache::ProviderEntry> = entries.iter().collect();
         list.sort_by_cached_key(|e| (!own.contains(&e.provider.to_lowercase()), e.provider.to_lowercase()));
-        egui::ScrollArea::vertical().id_salt("ws_first_run").max_height(MAX_ROWS as f32 * 28.0).auto_shrink([false, true]).show(ui, |ui| {
+        egui::ScrollArea::vertical().id_salt("ws_first_run").max_height(room_below(ui, 130.0)).auto_shrink([false, true]).show(ui, |ui| {
             for e in list {
                 let k = e.provider.to_lowercase();
                 let mut on = ticks.contains(&k);
@@ -563,7 +560,8 @@ impl App {
             return;
         };
         let locked: BTreeSet<String> = effective_providers(mode, template, &[]).unwrap_or_default().iter().map(|x| x.to_lowercase()).collect();
-        checklist(ui, "ws_extra_providers", &list, &mut lib.extra, &self.cached_counts(), &locked, 240.0);
+        let height = room_below(ui, 100.0);
+        checklist(ui, "ws_extra_providers", &list, &mut lib.extra, &self.cached_counts(), &locked, height);
         if quiet(ui, &tr("Schließen")).clicked() {
             lib.extra_open = false;
         }

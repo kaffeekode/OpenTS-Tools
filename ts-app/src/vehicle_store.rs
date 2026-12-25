@@ -232,6 +232,11 @@ pub(crate) fn template_names(template: &[String], max: usize) -> String {
     s
 }
 
+/// The height a list may take so that `reserve` points stay below it in what is visible of `ui`.
+pub(crate) fn room_below(ui: &egui::Ui, reserve: f32) -> f32 {
+    (ui.clip_rect().bottom() - ui.cursor().top() - reserve).max(120.0)
+}
+
 /// Search, all/none, count and the provider rows with their products (`cached`: vehicles in the cache per lower-case
 /// provider). Entries covered by `locked` (lower case) show ticked and cannot be changed. The rows scroll within
 /// `max_height`; `f32::INFINITY` lets them fill the remaining height (in a dialog).
@@ -522,7 +527,9 @@ impl App {
                 s.check.set(&cache.selection);
                 s.ticks_from = Some(s.generation);
             }
-            checklist(ui, "vehicle_providers", &list, &mut s.check, &cached, &BTreeSet::new(), 240.0);
+            // the buttons below and the links of the panel around it stay visible
+            let height = room_below(ui, 120.0);
+            checklist(ui, "vehicle_providers", &list, &mut s.check, &cached, &BTreeSet::new(), height);
             let selection = s.check.selection();
             let mut start = None;
             ui.horizontal_wrapped(|ui| {
