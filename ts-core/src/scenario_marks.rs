@@ -360,12 +360,12 @@ pub fn apply_scenario_xml_with(xml: &str, marks: &ScenarioMarks, edits: &[(usize
         let n = scc::parse_scenario_consists(xml).iter().find(|c| c.index == consist).map(|c| c.vehicles.len()).ok_or(Refusal::Consist(consist))?;
         let (mut base, mut sizes) = (Vec::new(), Vec::new());
         for p in 1..=n {
-            if deletes.iter().any(|d| d.0 == consist && d.1 == p) {
-                continue;
-            }
             let edit = edits.iter().find(|e| e.0 == consist && e.1 == p).map(|e| &e.2);
-            base.push((p, 0));
-            sizes.push(1 + edit.map_or(0, |e| e.copies));
+            // what is inserted behind a deleted vehicle still comes in
+            if !deletes.iter().any(|d| d.0 == consist && d.1 == p) {
+                base.push((p, 0));
+                sizes.push(1 + edit.map_or(0, |e| e.copies));
+            }
             for j in 0..edit.map_or(0, |e| e.add.len()) {
                 base.push((p, j + 1));
                 sizes.push(1);

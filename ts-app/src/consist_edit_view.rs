@@ -221,7 +221,7 @@ impl App {
                 scopes: vec![(WsScope::Train, equal), (WsScope::Selection, selected.iter().map(|p| of(*p)).collect())],
             }
         });
-        let affected: HashSet<usize> = target.as_ref().map(|t| t.targets(t.scope(ed.ui.ed.ws.scope)).iter().map(|x| x.pos).collect()).unwrap_or_default();
+        let affected: HashSet<usize> = target.as_ref().map(|t| t.targets(t.scope(&ed.ui.ed.ws.scope, &ed.ui.ed.vehicles_sel)).iter().map(|x| x.pos).collect()).unwrap_or_default();
         let mut tiles: Vec<Tile> = runs
             .iter()
             .map(|r| {

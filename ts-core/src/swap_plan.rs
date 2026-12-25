@@ -18,7 +18,8 @@ use crate::route::BlueprintRef;
 use crate::scenario_consists::{self as scc, ScenarioConsist, ScenarioVehicle, VehicleKind};
 use crate::scenario_marks::{ScenarioMarks, TrainOp};
 use crate::vehicle_cache::{self as vc, Certainty, ClassSource, Usage, VehicleCache, Want};
-use crate::vehicle_swap::{self as vs, MissingGroup, Target};
+use crate::swap_fixup::BlueprintInfo;
+use crate::vehicle_swap::{self as vs, MissingGroup, NewVehicle, Target};
 
 /// How an assignment came about.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -70,6 +71,11 @@ pub struct Edit {
 }
 
 impl Edit {
+    /// Only what is to be inserted behind the vehicle (all that is left of the marks of a deleted one).
+    fn inserts(&self) -> Edit {
+        Edit { old: self.old.clone(), add: self.add.clone(), drive_new: self.drive_new, flip_new: self.flip_new.clone(), ..Edit::default() }
+    }
+
     fn is_nothing(&self) -> bool {
         !self.flip && self.number.is_none() && self.loaded.is_none() && !self.drive && self.copies == 0 && self.add.is_empty()
     }
@@ -86,6 +92,8 @@ pub struct PendingSwaps {
     other: ScenarioMarks,
     /// Per step what it changed.
     steps: Vec<Step>,
+    /// What kind the vehicles are that are to come in (normalised path), for the dry run of [`PendingSwaps::check`].
+    kinds: BTreeMap<String, VehicleKind>,
 }
 
 /// The vehicles one step changed, with what each had before.
@@ -152,18 +160,28 @@ impl PendingSwaps {
 
     /// Removes the marks (assignment or deletion) of these vehicles, as one undo step. Returns how many there were.
     pub fn unassign(&mut self, keys: &[(usize, usize)]) -> usize {
+        self.remove_marks(keys, true)
+    }
+
+    /// With `keep_inserts` a deletion that is taken back leaves what is to be inserted behind the vehicle.
+    fn remove_marks(&mut self, keys: &[(usize, usize)], keep_inserts: bool) -> usize {
         let mut step = Step::default();
         for k in keys.iter().collect::<BTreeSet<_>>() {
             if let Some(a) = self.by_vehicle.remove(k) {
                 step.assigns.push((*k, Some(a)));
             }
-            if let Some(bp) = self.deletes.remove(k) {
+            let undeleted = self.deletes.remove(k);
+            let was_deleted = undeleted.is_some();
+            if let Some(bp) = undeleted {
                 step.deletes.push((*k, Some(bp)));
                 // "delete empty consists" no longer holds for a train that keeps a vehicle
                 if self.other.gone.get(&k.0) == Some(&true) {
                     step.other.get_or_insert_with(|| Box::new(self.other.clone()));
                     self.other.gone.remove(&k.0);
                 }
+            }
+            if keep_inserts && was_deleted {
+                continue;
             }
             if let Some(e) = self.edits.remove(k) {
                 step.edits.push((*k, Some(e)));
@@ -185,6 +203,10 @@ impl PendingSwaps {
                 step.assigns.push((key, Some(a)));
             }
             if let Some(e) = self.edits.remove(&key) {
+                let kept = Edit::inserts(&e);
+                if !kept.is_nothing() {
+                    self.edits.insert(key, kept);
+                }
                 step.edits.push((key, Some(e)));
             }
             self.deletes.insert(key, bp.clone());
@@ -293,16 +315,19 @@ impl PendingSwaps {
     }
 
     /// Changes the edits of one vehicle with `f`, as one undo step (an edit that ends up empty is dropped, so flipping
-    /// twice leaves no mark). `drive` moves from any other vehicle of the consist. Nothing happens to a vehicle marked
-    /// for deletion. Returns 1 if something changed.
+    /// twice leaves no mark). `drive` moves from any other vehicle of the consist. Of a vehicle marked for deletion
+    /// only the vehicles inserted behind it change. Returns 1 if something changed.
     pub fn edit(&mut self, consist: usize, pos: usize, blueprint: &BlueprintRef, f: impl FnOnce(&mut Edit)) -> usize {
         let key = (consist, pos);
-        if self.is_deleted(consist, pos) || self.other.locked(consist) {
+        if self.other.locked(consist) {
             return 0;
         }
         let before = self.edits.get(&key).cloned();
         let mut next = before.clone().unwrap_or_else(|| Edit { old: blueprint.clone(), ..Edit::default() });
         f(&mut next);
+        if self.is_deleted(consist, pos) {
+            next = next.inserts();
+        }
         let next = (!next.is_nothing()).then_some(next);
         if before == next {
             return 0;
@@ -329,11 +354,36 @@ impl PendingSwaps {
         1
     }
 
-    /// Whether every mark besides the swaps fits the scenario text `xml` as it is read now (a dry run of the write).
+    /// Number of undo steps.
+    pub fn step_count(&self) -> usize {
+        self.steps.len()
+    }
+
+    /// Notes what kind a vehicle is that is to come in.
+    pub fn know(&mut self, blueprint: &BlueprintRef, kind: VehicleKind) {
+        self.kinds.insert(normalize(&blueprint.path()), kind);
+    }
+
+    /// A vehicle as far as the dry run knows it: its blueprint and, where noted, its kind.
+    fn stand_in(&self, blueprint: &BlueprintRef) -> NewVehicle {
+        let info = self.kinds.get(&normalize(&blueprint.path())).map(|k| BlueprintInfo { kind: Some(*k), ..BlueprintInfo::default() });
+        NewVehicle { blueprint: blueprint.clone(), name: None, mass: None, info }
+    }
+
+    /// Whether every mark fits the scenario text `xml` as it is read now (a dry run of the write).
     pub fn check(&self, xml: &str) -> std::result::Result<(), crate::scenario_marks::Refusal> {
-        // the text does not hold the replacements yet, so whether a new vehicle can be driven shows at the write only
-        let edits: Vec<(usize, usize, Edit)> = self.edits.iter().map(|(k, e)| (k.0, k.1, Edit { drive: e.drive && !self.by_vehicle.contains_key(k), drive_new: None, add: Vec::new(), ..e.clone() })).collect();
-        crate::scenario_marks::apply_scenario_xml(xml, &self.other, &edits, &self.deletions()).map(drop)
+        let mut out = xml.to_string();
+        for (targets, new) in self.jobs() {
+            out = vs::swap_vehicles(&out, &targets, &self.stand_in(&new), true).xml;
+        }
+        let added: Vec<NewVehicle> = self.edits.values().flat_map(|e| &e.add).map(|b| self.stand_in(b)).collect();
+        crate::scenario_marks::apply_scenario_xml_with(&out, &self.other, &self.edit_list(), &self.deletions(), &added).map(drop)
+    }
+
+    /// The targets that have no assignment or deletion yet.
+    pub fn unresolved(&self, mut targets: Vec<Target>) -> Vec<Target> {
+        targets.retain(|t| !self.is_resolved(t.consist, t.pos));
+        targets
     }
 
     /// The edits to write, each with the blueprint its vehicle has once the swaps are written.
@@ -370,7 +420,7 @@ impl PendingSwaps {
         let targeted = self.other.targets_consist(consist);
         let before = self.other.clone();
         let steps = self.steps.len();
-        let n = self.unassign(&keys);
+        let n = self.remove_marks(&keys, false);
         if targeted {
             self.other.forget_consist(consist);
             self.other.expect.remove(&consist);
@@ -483,15 +533,15 @@ pub struct MissingWant {
     pub source: ClassSource,
 }
 
-/// For every missing blueprint none of whose vehicles has an assignment yet: its best replacement of exactly the
-/// wanted class with at least ●●○ (`vehicle_cache::best_replacement`), for all its vehicles in `consists`. Everything
+/// For every missing blueprint: its best replacement of exactly the wanted class with at least ●●○
+/// (`vehicle_cache::best_replacement`), for those of its vehicles in `consists` that are not marked yet. Everything
 /// is one undo step; nothing is written. Returns what was entered: old and new blueprint, certainty.
 pub fn auto_assign(pending: &mut PendingSwaps, consists: &[ScenarioConsist], missing: &[MissingWant], cache: &VehicleCache, usage: &Usage) -> Vec<(BlueprintRef, BlueprintRef, Certainty)> {
     let mut items = Vec::new();
     let mut entered = Vec::new();
     for m in missing {
-        let targets = vs::targets_using(consists, &m.group.blueprint);
-        if targets.is_empty() || targets.iter().any(|t| pending.is_resolved(t.consist, t.pos)) {
+        let targets = pending.unresolved(vs::targets_using(consists, &m.group.blueprint));
+        if targets.is_empty() {
             continue;
         }
         let Some((i, certainty)) = vc::best_replacement(cache, &m.group.blueprint, m.want, m.source, usage) else { continue };
@@ -537,6 +587,41 @@ mod tests {
 
     fn t(consist: usize, pos: usize, old: &str) -> Target {
         Target { consist, pos, flipped: false, old: bp("P", "Q", old) }
+    }
+
+    #[test]
+    fn deleting_keeps_what_was_inserted_behind_the_vehicle() {
+        let mut p = PendingSwaps::default();
+        let x = bp("P", "Q", "x.xml");
+        p.edit(1, 1, &x, |e| {
+            e.add.push(bp("N", "M", "w.xml"));
+            e.flip = true;
+        });
+        assert_eq!(p.delete(&[(1, 1, x.clone())]), 1);
+        let kept = p.edit_of(1, 1).expect("the insert stays");
+        assert_eq!((kept.add.len(), kept.flip), (1, false));
+        // the inserted vehicle can still be changed, the deleted one itself cannot
+        assert_eq!(p.edit(1, 1, &x, |e| {
+            e.flip_new.insert(0);
+        }), 1);
+        assert_eq!(p.edit(1, 1, &x, |e| e.flip = true), 0);
+        // taking the deletion back keeps the insert
+        assert_eq!(p.unassign(&[(1, 1)]), 1);
+        assert!(!p.is_deleted(1, 1));
+        assert_eq!(p.edit_of(1, 1).map(|e| e.add.len()), Some(1));
+        // undo step by step: deleted again, not turned, then the state before the deletion
+        assert!(p.undo_last() && p.is_deleted(1, 1));
+        assert!(p.undo_last() && p.edit_of(1, 1).is_some_and(|e| e.flip_new.is_empty()));
+        assert!(p.undo_last() && !p.is_deleted(1, 1));
+        assert_eq!(p.edit_of(1, 1).map(|e| e.flip), Some(true));
+    }
+
+    #[test]
+    fn suggestions_leave_marked_vehicles_and_fill_the_others() {
+        let mut p = PendingSwaps::default();
+        p.delete(&[(1, 1, bp("P", "Q", "x.xml"))]);
+        let open = p.unresolved(vec![t(1, 1, "x.xml"), t(1, 2, "x.xml")]);
+        assert_eq!(open.iter().map(|t| t.pos).collect::<Vec<_>>(), [2]);
     }
 
     #[test]

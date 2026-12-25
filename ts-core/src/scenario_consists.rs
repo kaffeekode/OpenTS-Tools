@@ -1470,36 +1470,89 @@ pub fn apply_marks_with(xml: &str, edits: &[(usize, usize, crate::swap_plan::Edi
             }
         }
     }
+    // inserts first, deletions after them: a train may get its new driven (or only) locomotive before the old one goes
+    let inserts: Vec<(usize, usize, &crate::swap_plan::Edit)> = edits.iter().filter(|x| x.2.copies > 0 || !x.2.add.is_empty()).map(|x| (x.0, x.1, &x.2)).collect();
+    let touched: std::collections::BTreeSet<usize> = inserts.iter().map(|x| x.0).chain(deletes.iter().map(|x| x.0)).collect();
+    // the trains whose driver lists the number of every vehicle: the list is written anew at the end
+    let listed: Vec<usize> = touched.into_iter().filter(|c| driver_numbers(xml, *c).is_some()).collect();
     let mut rnd = crate::vehicle_swap::random_source();
-    let mut structural: Vec<(usize, usize, Option<&crate::swap_plan::Edit>, Option<&BlueprintRef>)> = edits.iter().filter(|x| x.2.copies > 0 || !x.2.add.is_empty()).map(|x| (x.0, x.1, Some(&x.2), None)).collect();
-    structural.extend(deletes.iter().map(|x| (x.0, x.1, None, Some(&x.2))));
-    structural.sort_by_key(|x| std::cmp::Reverse((x.0, x.1)));
-    for (c, p, edit, delete) in structural {
-        let (copies, add) = edit.map_or((0, &[][..]), |e| (e.copies, e.add.as_slice()));
-        if let Some(bp) = delete {
-            out = delete_vehicle(&out, c, p, Some(bp)).map_err(|why| MarkRefusal { consist: c, pos: p, why: Some(why) })?.0;
-        }
+    let mut order = inserts.clone();
+    order.sort_by_key(|x| std::cmp::Reverse((x.0, x.1)));
+    for (c, p, edit) in order {
+        let refused = MarkRefusal { consist: c, pos: p, why: None };
         // every insert goes directly behind `p`: the last one first, the copies (in front of them) at the end
-        for (j, bp) in add.iter().enumerate().rev() {
+        for (j, bp) in edit.add.iter().enumerate().rev() {
             let new = added.iter().find(|n| crate::assets::normalize(&n.blueprint.path()) == crate::assets::normalize(&bp.path())).cloned().unwrap_or_else(|| crate::vehicle_swap::NewVehicle { blueprint: bp.clone(), name: None, mass: None, info: None });
-            out = crate::vehicle_swap::insert_vehicle(&out, c, p, &new, &mut rnd).ok_or(MarkRefusal { consist: c, pos: p, why: None })?;
-            // what is inserted or deleted in front of it later keeps the index on it
-            if edit.is_some_and(|e| e.flip_new.contains(&j)) {
-                out = flip_vehicle(&out, c, p + 1).ok_or(MarkRefusal { consist: c, pos: p, why: None })?;
+            out = crate::vehicle_swap::insert_vehicle(&out, c, p, &new, &mut rnd).ok_or(refused)?;
+            // what is inserted in front of it later keeps the index on it
+            if edit.flip_new.contains(&j) {
+                out = flip_vehicle(&out, c, p + 1).ok_or(refused)?;
             }
-            if edit.and_then(|e| e.drive_new) == Some(j) {
+            if edit.drive_new == Some(j) {
                 match set_driven_engine(&out, c, p + 1) {
                     Ok(x) => out = x,
                     Err(DrivenRefusal::AlreadyDriven) => {}
-                    Err(_) => return Err(MarkRefusal { consist: c, pos: p, why: None }),
+                    Err(_) => return Err(refused),
                 }
             }
         }
-        for _ in 0..copies {
-            out = duplicate_vehicle(&out, c, p).ok_or(MarkRefusal { consist: c, pos: p, why: None })?;
+        for _ in 0..edit.copies {
+            out = duplicate_vehicle(&out, c, p).ok_or(refused)?;
         }
     }
+    let mut gone = deletes.to_vec();
+    gone.sort_by_key(|x| std::cmp::Reverse((x.0, x.1)));
+    for (c, p, bp) in &gone {
+        // what was inserted in front of the vehicle has moved it back
+        let now = p + inserts.iter().filter(|x| x.0 == *c && x.1 < *p).map(|x| x.2.copies + x.2.add.len()).sum::<usize>();
+        out = delete_vehicle(&out, *c, now, Some(bp)).map_err(|why| MarkRefusal { consist: *c, pos: *p, why: Some(why) })?.0;
+    }
+    for c in listed {
+        out = write_driver_numbers(&out, c).ok_or(MarkRefusal { consist: c, pos: 1, why: None })?;
+    }
     Ok(out)
+}
+
+/// The `InitialRV` element of the driver of consist `consist` (its range in `xml`) with the ranges of its entries
+/// (relative to the element), if it lists the number of every vehicle in order.
+type DriverNumbers = (usize, usize, Vec<(usize, usize)>);
+
+fn driver_numbers(xml: &str, consist: usize) -> Option<DriverNumbers> {
+    let (ca, cb) = consist_span(xml, consist)?;
+    let s = ca + xml[ca..cb].find("<InitialRV")?;
+    let e = s + xml[s..cb].find("</InitialRV>")?;
+    let list = &xml[s..e];
+    let mut items = Vec::new();
+    let mut at = 1;
+    while let Some(i) = list[at..].find("<e ").or_else(|| list[at..].find("<e>")) {
+        let es = at + i;
+        let ee = es + list[es..].find("</e>")? + 4;
+        items.push((es, ee));
+        at = ee;
+    }
+    let numbers = parse_scenario_consists(xml).into_iter().find(|c| c.index == consist)?.vehicles.into_iter().map(|v| v.number);
+    let entries = items.iter().map(|(a, b)| {
+        let item = &list[*a..*b - 4];
+        crate::scenario_fields::unescape(item.find('>').map_or("", |i| &item[i + 1..]))
+    });
+    (!items.is_empty() && entries.eq(numbers)).then_some((s, e, items))
+}
+
+/// Writes the numbers of the vehicles as they are now into the driver's list, laid out like its first entry. The list
+/// is the one [`driver_numbers`] accepted before the vehicles changed.
+fn write_driver_numbers(xml: &str, consist: usize) -> Option<String> {
+    let (ca, cb) = consist_span(xml, consist)?;
+    let s = ca + xml[ca..cb].find("<InitialRV")?;
+    let e = s + xml[s..cb].find("</InitialRV>")?;
+    let list = &xml[s..e];
+    let first = list.find("<e ").or_else(|| list.find("<e>"))?;
+    let open = &list[first..first + list[first..].find('>')? + 1];
+    let body = list.find('>')? + 1;
+    let indent = &list[body..first];
+    let tail = &list[list.rfind("</e>")? + 4..];
+    let numbers = parse_scenario_consists(xml).into_iter().find(|c| c.index == consist)?.vehicles;
+    let entries: Vec<String> = numbers.iter().map(|v| format!("{open}{}</e>", crate::scenario_fields::escape(&v.number))).collect();
+    Some(format!("{}{}{}{tail}{}", &xml[..s + body], indent, entries.join(indent), &xml[e..]))
 }
 
 /// The vehicle [`apply_marks`] could not change; `why` where a reason is known.
@@ -2078,6 +2131,76 @@ mod apply_marks_tests {
         assert_eq!(parse_scenario_consists(&to_wagon(2, "b.xml"))[0].driven, Some(3));
         // behind the driven one nothing changes
         assert_eq!(driven(&to_wagon(3, "c.xml")), "1");
+    }
+
+    #[test]
+    fn the_driven_loco_can_be_exchanged_by_inserting_and_deleting() {
+        let news = [new_vehicle("e.xml", "Engine")];
+        // the new loco behind the old driven one (b), and in front of it (behind a)
+        for (at, id) in [(2, "b.xml"), (1, "a.xml")] {
+            let e = Edit { add: vec![edit("e.xml").old], drive_new: Some(0), ..edit(id) };
+            let out = apply_marks_with(&scenario(), &[(1, at, e)], &[(1, 2, edit("b.xml").old)], &news).unwrap();
+            assert_eq!(ids(&out), ["a.xml", "e.xml", "c.xml"]);
+            assert_eq!(parse_scenario_consists(&out)[0].driven, Some(2), "behind {id}");
+        }
+    }
+
+    #[test]
+    fn the_only_loco_of_a_computer_train_can_be_exchanged() {
+        let x = scenario().replace("<PlayerDriver>1<", "<PlayerDriver>0<").replace(">1</DriverEngineIndex>", ">0</DriverEngineIndex>");
+        let x = x.replace(&veh("b.xml", "200"), "").replace(&veh("c.xml", "300"), "");
+        let e = Edit { add: vec![edit("e.xml").old], ..edit("a.xml") };
+        let out = apply_marks_with(&x, &[(1, 1, e)], &[(1, 1, edit("a.xml").old)], &[new_vehicle("e.xml", "Engine")]).unwrap();
+        assert_eq!(ids(&out), ["e.xml"]);
+    }
+
+    #[test]
+    fn the_drivers_number_list_follows_inserted_and_deleted_vehicles() {
+        let list = |n: &[String]| format!("<InitialRV>{}</InitialRV>", n.iter().map(|n| format!("<e d:type=\"cDeltaString\">{n}</e>")).collect::<String>());
+        let before = list(&["100".into(), "200".into(), "300".into()]);
+        let x = scenario().replace("<PlayerDriver>", &format!("{before}<PlayerDriver>"));
+        let e = Edit { add: vec![edit("e.xml").old], drive_new: Some(0), ..edit("b.xml") };
+        let out = apply_marks_with(&x, &[(1, 2, e)], &[(1, 2, edit("b.xml").old)], &[new_vehicle("e.xml", "Engine")]).unwrap();
+        assert!(out.contains(&list(&numbers(&out))), "{out}");
+    }
+
+    #[test]
+    fn the_dry_run_agrees_about_a_new_driven_loco() {
+        use crate::scenario_marks::{apply_scenario_xml_with, ScenarioMarks};
+        use crate::swap_plan::{Origin, PendingSwaps};
+        use crate::vehicle_swap::Target;
+        let x = scenario();
+        let b = edit("b.xml").old;
+        // a new loco behind the driven one, which goes
+        let mut p = PendingSwaps::default();
+        p.edit(1, 2, &b, |e| {
+            e.add.push(edit("e.xml").old);
+            e.drive_new = Some(0);
+        });
+        p.delete(&[(1, 2, b.clone())]);
+        p.know(&edit("e.xml").old, VehicleKind::Engine);
+        assert_eq!(p.check(&x), Ok(()));
+        // without the new loco the old one may not go any more
+        let mut q = p.clone();
+        q.edit(1, 2, &b, |e| {
+            e.add.clear();
+            e.drive_new = None;
+        });
+        assert!(q.check(&x).is_err());
+        // the last vehicle but one goes and a new order puts what came in behind it to the front
+        let mut marks = ScenarioMarks::default();
+        marks.order.insert(1, vec![(2, 1), (1, 0), (3, 0)]);
+        let out = apply_scenario_xml_with(&x, &marks, &p.edit_list(), &p.deletions(), &[new_vehicle("e.xml", "Engine")]).unwrap();
+        assert_eq!(ids(&out), ["e.xml", "a.xml", "c.xml"]);
+        assert_eq!(parse_scenario_consists(&out)[0].driven, Some(1));
+        // a wagon becomes a loco, is driven, and the old driven one goes
+        let x = format!("<r><cConsist><RailVehicles>{}{}</RailVehicles><Driver><cDriver><PlayerDriver>1</PlayerDriver></cDriver></Driver><DriverEngineIndex d:type=\"sInt32\">0</DriverEngineIndex></cConsist></r>", veh("a.xml", "100"), veh("w.xml", "200").replace("cEngine", "cWagon"));
+        let mut p = PendingSwaps::default();
+        p.assign(&[Target { consist: 1, pos: 2, flipped: false, old: edit("w.xml").old }], &edit("e.xml").old, Origin::Manual);
+        p.know(&edit("e.xml").old, VehicleKind::Engine);
+        p.edit(1, 2, &edit("w.xml").old, |e| e.drive = true);
+        p.delete(&[(1, 1, edit("a.xml").old)]);
+        assert_eq!(p.check(&x), Ok(()));
     }
 
     #[test]
