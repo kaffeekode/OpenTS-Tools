@@ -75,8 +75,13 @@ pub(crate) fn vehicle_rows(v: &ScenarioVehicle, d: Option<&VehicleDetails>) -> V
     rows
 }
 
+/// The time of day of a due time, which counts from the scenario's start. Empty without a time or without a start.
+fn due_clock(scenario_start: Option<f32>, due_secs: f32) -> String {
+    scenario_start.filter(|_| due_secs > 0.0).map(|start| clock_hm(start + due_secs)).unwrap_or_default()
+}
+
 /// The (label, value) rows of the train part.
-pub(crate) fn train_rows(c: &ScenarioConsist) -> Vec<(String, String)> {
+pub(crate) fn train_rows(c: &ScenarioConsist, scenario_start: Option<f32>) -> Vec<(String, String)> {
     let mut rows: Vec<(String, String)> = Vec::new();
     let mut add = |k: &str, t: String| {
         if !t.trim().is_empty() {
@@ -89,7 +94,7 @@ pub(crate) fn train_rows(c: &ScenarioConsist) -> Vec<(String, String)> {
         add("Startzeit", clock_hm(s.start_secs));
         add("Ziel", s.destination.clone());
         if !s.destination.is_empty() {
-            add("Ankunft am Ziel", clock_hm(s.arrival_secs));
+            add("Ankunft am Ziel", due_clock(scenario_start, s.dest_due_secs));
         }
         add("Service Class", s.class_label());
     }
@@ -118,7 +123,7 @@ impl App {
                     let assets = PathBuf::from(self.railworks.trim()).join("Assets");
                     let pic = self.pictures.get(&ctx, self.index.as_ref(), &assets, &v.blueprint);
                     let title = tf("Details · {}", &[&crate::scenario_editor_consists::blueprint_stem(&v.blueprint)]);
-                    let (vrows, trows) = (vehicle_rows(v, st.ed.extras.vehicles.get(&(c.index, v.pos))), train_rows(c));
+                    let (vrows, trows) = (vehicle_rows(v, st.ed.extras.vehicles.get(&(c.index, v.pos))), train_rows(c, st.ed.file.time_base));
                     let train_title = crate::scenario_editor_consists::consist_label(c);
                     let mut keep = true;
                     // opens at the right so that the train stays visible; Esc closes it
@@ -147,8 +152,9 @@ impl App {
             let mut keep = true;
             let consists = st.ed.consists.clone().unwrap_or_default();
             let orders = &st.ed.extras.orders;
+            let time_base = st.ed.file.time_base;
             egui::Window::new(tr("Arbeitsauftrag")).id(egui::Id::unique("scenario_work_order")).open(&mut keep).default_size([560.0, 380.0]).resizable(true).show(&ctx, |ui| {
-                ui.label(RichText::new(tr("Wagen, die ein Zug an einem Ort aufnehmen oder absetzen soll. Die Zeit ist die Fälligkeit nach dem Zugstart.")).color(MUTED).size(12.0));
+                ui.label(RichText::new(tr("Wagen, die ein Zug an einem Ort aufnehmen oder absetzen soll. Die Zeit ist die Fälligkeit, gerechnet ab dem Start des Szenarios.")).color(MUTED).size(12.0));
                 egui::ScrollArea::vertical().show(ui, |ui| {
                     for c in &consists {
                         let mine: Vec<_> = orders.iter().filter(|o| o.consist == c.index).collect();
@@ -157,7 +163,6 @@ impl App {
                         }
                         ui.add_space(6.0);
                         ui.label(RichText::new(crate::scenario_editor_consists::consist_label(c)).strong());
-                        let start = c.service.as_ref().map(|s| s.start_secs).unwrap_or(0.0);
                         egui::Grid::new(("scenario_work_order_grid", c.index)).striped(true).num_columns(4).spacing([14.0, 4.0]).show(ui, |ui| {
                             for o in mine {
                                 let what = match &o.kind {
@@ -168,7 +173,7 @@ impl App {
                                 };
                                 ui.label(what);
                                 ui.label(&o.place);
-                                ui.label(clock_hm(start + o.due_secs));
+                                ui.label(due_clock(time_base, o.due_secs));
                                 ui.add(egui::Label::new(tf("{} Wagen: {}", &[&o.numbers.len(), &o.numbers.join(", ")])).selectable(true).wrap());
                                 ui.end_row();
                             }
@@ -214,16 +219,19 @@ mod tests {
 
     #[test]
     fn train_rows_of_player_ai_and_loose() {
-        let svc = ServiceInfo { name: "IC 1".into(), class_code: 7, destination: "Mureck".into(), picking_up: false, start_secs: 28800.0, arrival_secs: 30000.0 };
+        let svc = ServiceInfo { name: "IC 1".into(), class_code: 7, destination: "Mureck".into(), picking_up: false, start_secs: 29400.0, dest_due_secs: 1200.0 };
         let c = ScenarioConsist { index: 1, vehicles: Vec::new(), has_driver: true, is_player: true, driven: None, service: Some(svc) };
-        let rows = train_rows(&c);
+        // the train appears ten minutes after the scenario; its due time still counts from the scenario's start
+        let rows = train_rows(&c, Some(28800.0));
         assert_eq!(keys(&rows), vec!["Fahrer", "Dienstname", "Startzeit", "Ziel", "Ankunft am Ziel", "Service Class"]);
-        assert_eq!((rows[2].1.as_str(), rows[4].1.as_str()), ("08:00", "08:20"));
+        assert_eq!((rows[2].1.as_str(), rows[4].1.as_str()), ("08:10", "08:20"));
+        // without the scenario's start there is no time of day to show
+        assert!(!keys(&train_rows(&c, None)).contains(&"Ankunft am Ziel"));
         let loose = ScenarioConsist { index: 2, vehicles: Vec::new(), has_driver: false, is_player: false, driven: None, service: None };
-        assert_eq!(keys(&train_rows(&loose)), vec!["Fahrer"]);
+        assert_eq!(keys(&train_rows(&loose, None)), vec!["Fahrer"]);
         let ai = ScenarioConsist { index: 3, vehicles: Vec::new(), has_driver: true, is_player: false, driven: None, service: Some(ServiceInfo::default()) };
         // an AI train without a destination shows no destination or arrival
-        assert!(!keys(&train_rows(&ai)).contains(&"Ziel") && !keys(&train_rows(&ai)).contains(&"Ankunft am Ziel"));
+        assert!(!keys(&train_rows(&ai, Some(0.0))).contains(&"Ziel") && !keys(&train_rows(&ai, Some(0.0))).contains(&"Ankunft am Ziel"));
     }
 
     #[test]

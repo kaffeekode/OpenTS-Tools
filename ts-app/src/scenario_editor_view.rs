@@ -95,6 +95,8 @@ pub(crate) struct FileProps {
     /// `None` when the file is not loose (the scenario lies in an `.ap`): only the names can change then.
     fields: Option<ScenarioFields>,
     pub start: Option<f32>,
+    /// The start of the scenario also when it only lies in an archive; stop and order times count from it.
+    pub time_base: Option<f32>,
     season: Option<String>,
     weather: Option<WeatherRef>,
     class: String,
@@ -229,6 +231,7 @@ impl App {
         }
         let xml = std::fs::read_to_string(route_dir.join("Scenarios").join(folder).join("ScenarioProperties.xml")).unwrap_or_default();
         ed.file.start = sp::start_time(&xml);
+        ed.file.time_base = ed.file.start.or_else(|| sf::scenario_start(&route_dir, folder));
         ed.file.season = sp::season(&xml);
         ed.file.class = sp::scenario_class(&xml);
         ed.file.weather = ts_core::weather::route_weather(&xml);

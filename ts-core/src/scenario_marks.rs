@@ -276,7 +276,6 @@ impl ScenarioMarks {
 }
 
 fn set_start(s: &mut scc::ServiceInfo, secs: f32) {
-    s.arrival_secs += secs - s.start_secs;
     s.start_secs = secs;
 }
 

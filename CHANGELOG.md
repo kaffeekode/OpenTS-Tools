@@ -6,6 +6,7 @@
 - Vehicles and objects in linked folders (moved to another drive) were reported as missing
 - Archives that cannot be read are now named instead of being skipped silently
 - "Check missing" in the consist builder reported everything inside .ap archives as missing
+- Stop, arrival and work order times were wrong when a train's stored start time differs from the scenario's. If you edited such a timetable before, please check it
 
 ## 2026.12.25
 

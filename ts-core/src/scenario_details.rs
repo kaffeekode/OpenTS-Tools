@@ -8,7 +8,7 @@
 //! * the vehicle's `TotalMass`, its own `<Name>` (after the reskin blueprint) and a filled `ReskinBlueprintID`;
 //! * the work order: every `cDriverInstructionTarget` of a driver whose `RailVehicleNumber` list is filled. Its
 //!   `Operation` is `AddToBack` / `AddToFront` (pick up wagons at the back / front of the train) or `DropOffRailVehicle`.
-//!   `DisplayName` is the place and `DueTime` the time after the train's start. Other targets (stations, waypoints)
+//!   `DisplayName` is the place and `DueTime` the time after the scenario's start. Other targets (stations, waypoints)
 //!   have an empty list and are not orders.
 
 use std::collections::HashMap;
@@ -53,7 +53,7 @@ pub struct WorkOrder {
     pub kind: OrderKind,
     /// `DisplayName` of the target.
     pub place: String,
-    /// `DueTime`: seconds after the start of the train.
+    /// `DueTime`: seconds after the start of the scenario.
     pub due_secs: f32,
     /// `RailVehicleNumber`: the wagon numbers, in file order.
     pub numbers: Vec<String>,

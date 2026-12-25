@@ -324,6 +324,12 @@ pub fn edit_fields_in(route_dir: &Path, folder: &str, f: &ScenarioFields) -> Res
 
 /// Raw text of `ScenarioProperties.xml` of scenario `folder`: the loose file wins (as in RailWorks), else the first
 /// `Scenarios/<folder>/ScenarioProperties.xml` entry of a `*.ap` in the route folder. The flag tells if it was loose.
+/// The scenario's start time in seconds after midnight, also for a scenario that only lies in an archive.
+/// All times of stops and orders count from it.
+pub fn scenario_start(route_dir: &Path, folder: &str) -> Option<f32> {
+    read_props_text(route_dir, folder).ok().and_then(|(xml, _)| crate::scenario_props::start_time(&xml))
+}
+
 pub(crate) fn read_props_text(route_dir: &Path, folder: &str) -> Result<(String, bool)> {
     if !plain(folder) {
         return Err(io_err("ungültiger Ordnername"));

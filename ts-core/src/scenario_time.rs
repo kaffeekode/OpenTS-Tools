@@ -436,15 +436,15 @@ mod tests {
 
     #[test]
     fn real_sample_moves_train_starts_only() {
-        // optional sample (TS_TEST_DATA/s6.xml): two services 0700 and 0720 whose timetables follow their start
+        // optional sample (TS_TEST_DATA/s6.xml): two services 0700 and 0720; due times count from the scenario start
         let Some(xml) = crate::testenv::data_text("s6.xml") else { return };
         let (y, r) = shift_scenario_xml(&xml, 3600, ShiftOptions::default()).unwrap();
         assert_eq!(r.train_starts, 2);
         let got: Vec<String> = crate::scenario_consists::parse_scenario_consists(&y)
             .iter()
             .filter_map(|c| c.service.as_ref())
-            .map(|s| format!("{}-{}", crate::scenario_consists::hhmm(s.start_secs), crate::scenario_consists::hhmm(s.arrival_secs)))
+            .map(|s| format!("{}-{}", crate::scenario_consists::hhmm(s.start_secs), crate::scenario_consists::hhmm(28800.0 + s.dest_due_secs)))
             .collect();
-        assert_eq!(got, vec!["0800-0828", "0820-0848"]);
+        assert_eq!(got, vec!["0800-0828", "0820-0828"]);
     }
 }
