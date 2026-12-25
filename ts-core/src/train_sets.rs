@@ -17,8 +17,9 @@ use std::sync::atomic::{AtomicU64, Ordering};
 use serde_json::{json, Map, Value};
 
 use crate::consist_build::Rng;
-use crate::consists::Vehicle;
+use crate::consists::{parse_consist, Vehicle};
 use crate::route::BlueprintRef;
+use crate::AssetIndex;
 
 /// One route a set is tied to. `id` is the route's folder GUID, `name` is only shown in the UI.
 #[derive(Debug, Clone, PartialEq)]
@@ -43,6 +44,19 @@ impl From<Vehicle> for SetVehicle {
     /// Loading state not given.
     fn from(vehicle: Vehicle) -> Self {
         SetVehicle { vehicle, loaded: None, extra: Map::new() }
+    }
+}
+
+impl std::ops::Deref for SetVehicle {
+    type Target = Vehicle;
+    fn deref(&self) -> &Vehicle {
+        &self.vehicle
+    }
+}
+
+impl std::ops::DerefMut for SetVehicle {
+    fn deref_mut(&mut self) -> &mut Vehicle {
+        &mut self.vehicle
     }
 }
 
@@ -362,6 +376,82 @@ pub enum EditError {
     EmptyName,
     #[error("a route has no id")]
     RouteWithoutId,
+    #[error("another train set has this name")]
+    DuplicateName,
+    #[error("a train set needs at least two vehicles")]
+    TooFewVehicles,
+}
+
+/// Why [`modify`] changed nothing.
+#[derive(Debug, thiserror::Error)]
+pub enum ModifyError {
+    #[error("{0}")]
+    Store(#[from] StoreError),
+    #[error("{0}")]
+    Edit(#[from] EditError),
+}
+
+/// Reads the list, applies `edit` and writes it back. Always starts from the file, so a broken file is never
+/// overwritten. Returns the list as written and what `edit` returned.
+pub fn modify<T>(path: &Path, edit: impl FnOnce(&mut TrainSetList) -> Result<T, EditError>) -> Result<(TrainSetList, T), ModifyError> {
+    let mut list = load(path)?;
+    let out = edit(&mut list)?;
+    save(path, &list)?;
+    Ok((list, out))
+}
+
+/// Fewest vehicles the editor saves as a set.
+pub const MIN_VEHICLES: usize = 2;
+
+/// True for a consist entry that names a fragment (a file in a `PreLoad` folder) instead of one vehicle.
+pub fn is_fragment(bp: &BlueprintRef) -> bool {
+    bp.path().replace('/', "\\").to_lowercase().contains("\\preload\\")
+}
+
+/// The vehicles of an installed fragment; `None` when it cannot be read.
+pub fn read_fragment(index: &AssetIndex, bp: &BlueprintRef) -> Option<Vec<Vehicle>> {
+    let (_, _, bytes) = crate::vehicle_cache::read_one(index, bp)?;
+    let xml = if bytes.starts_with(b"SERZ") { crate::serz_read::to_xml(&bytes).ok()? } else { String::from_utf8_lossy(&bytes).into_owned() };
+    Some(parse_consist(&xml)?.vehicles)
+}
+
+/// Replaces every fragment entry by its vehicles (fragments inside fragments too). A turned fragment stands the
+/// other way round: its order reversed and every vehicle turned. The error is the fragment that could not be read,
+/// is empty or contains itself.
+pub fn expand_fragments(
+    vehicles: &[Vehicle],
+    read: &dyn Fn(&BlueprintRef) -> Option<Vec<Vehicle>>,
+) -> Result<Vec<Vehicle>, BlueprintRef> {
+    fn walk(
+        v: &Vehicle,
+        read: &dyn Fn(&BlueprintRef) -> Option<Vec<Vehicle>>,
+        open: &mut Vec<String>,
+        out: &mut Vec<Vehicle>,
+    ) -> Result<(), BlueprintRef> {
+        if !is_fragment(&v.blueprint) {
+            out.push(v.clone());
+            return Ok(());
+        }
+        let key = search_form(&v.blueprint.path());
+        let inner = read(&v.blueprint).filter(|i| !i.is_empty() && !open.contains(&key));
+        let inner = inner.ok_or_else(|| v.blueprint.clone())?;
+        let start = out.len();
+        open.push(key);
+        for i in &inner {
+            walk(i, read, open, out)?;
+        }
+        open.pop();
+        if v.flipped {
+            out[start..].reverse();
+            out[start..].iter_mut().for_each(|x| x.flipped = !x.flipped);
+        }
+        Ok(())
+    }
+    let (mut out, mut open) = (Vec::new(), Vec::new());
+    for v in vehicles {
+        walk(v, read, &mut open, &mut out)?;
+    }
+    Ok(out)
 }
 
 fn clean_name(name: &str) -> Result<String, EditError> {
@@ -398,6 +488,49 @@ impl TrainSetList {
         let name = clean_name(name)?;
         let id = self.fresh_id();
         self.sets.push(TrainSet { id: id.clone(), name, routes: Vec::new(), vehicles, extra: Map::new() });
+        Ok(id)
+    }
+
+    /// True when a set other than `except` has this name.
+    pub fn name_taken(&self, name: &str, except: Option<&str>) -> bool {
+        self.sets.iter().any(|s| Some(s.id.as_str()) != except && s.name == name.trim())
+    }
+
+    /// `base`, or with the first free number behind it.
+    pub fn unique_name(&self, base: &str) -> String {
+        let base = base.trim();
+        let mut name = base.to_string();
+        let mut n = 2;
+        while self.name_taken(&name, None) {
+            name = format!("{base} {n}");
+            n += 1;
+        }
+        name
+    }
+
+    /// What the editor saves: a new set (`id` = `None`) or name, routes and vehicles of an existing one, whose
+    /// unknown fields stay. The name must be new and there must be [`MIN_VEHICLES`]. Returns the id.
+    pub fn put(&mut self, id: Option<&str>, name: &str, routes: Vec<RouteRef>, vehicles: Vec<SetVehicle>) -> Result<String, EditError> {
+        let name = clean_name(name)?;
+        if self.name_taken(&name, id) {
+            return Err(EditError::DuplicateName);
+        }
+        if vehicles.len() < MIN_VEHICLES {
+            return Err(EditError::TooFewVehicles);
+        }
+        if routes.iter().any(|r| r.id.trim().is_empty()) {
+            return Err(EditError::RouteWithoutId);
+        }
+        let id = match id {
+            Some(id) => {
+                let i = self.position(id)?;
+                self.sets[i].name = name;
+                self.sets[i].vehicles = vehicles;
+                id.to_string()
+            }
+            None => self.add(&name, vehicles)?,
+        };
+        self.set_routes(&id, routes)?;
         Ok(id)
     }
 
@@ -450,6 +583,16 @@ impl TrainSetList {
     /// An empty query matches every set.
     pub fn search(&self, query: &str) -> Vec<&TrainSet> {
         filter_by(self.sets.iter().collect(), query)
+    }
+
+    /// Like [`Self::search`], but a word may also stand in the readable name the caller gives a vehicle.
+    pub fn search_named(&self, query: &str, name_of: &dyn Fn(&BlueprintRef) -> String) -> Vec<&TrainSet> {
+        let words: Vec<String> = query.split_whitespace().map(search_form).collect();
+        let text = |s: &TrainSet| {
+            let names: Vec<String> = s.vehicles.iter().map(|v| name_of(&v.vehicle.blueprint)).collect();
+            format!("{}\n{}", searchable_text(s), search_form(&names.join("\n")))
+        };
+        self.sets.iter().filter(|s| { let t = text(s); words.iter().all(|w| t.contains(w.as_str())) }).collect()
     }
 
     /// The picker of one route: the hits of [`Self::search`] in the order of [`Self::sorted_for_route`].
@@ -1034,5 +1177,88 @@ mod tests {
         let pair = chain_of(&[("A", false), ("A", true)]);
         assert_eq!(occurrences_either_way(&pair, &pair), vec![(0, false)]);
         assert!(occurrences_either_way(&[], &chain).is_empty());
+    }
+
+    fn two() -> Vec<SetVehicle> {
+        vec![vehicle("P", "Loco", "a.xml", false).into(), vehicle("P", "Wagon", "b.xml", false).into()]
+    }
+
+    #[test]
+    fn put_adds_and_updates_and_keeps_unknown_fields() {
+        let mut l = TrainSetList::default();
+        let id = l.put(None, " Zug ", vec![route("AAAA", "Eins")], two()).unwrap();
+        l.sets[0].extra.insert("color".into(), json!("rot"));
+        l.sets[0].routes[0].extra.insert("note".into(), json!(1));
+        let mut vehicles = l.sets[0].vehicles.clone();
+        vehicles.reverse();
+        assert_eq!(l.put(Some(&id), "Zug", vec![route("aaaa", "Neu")], vehicles.clone()), Ok(id.clone()));
+        assert_eq!(l.sets.len(), 1);
+        assert_eq!(l.sets[0].vehicles, vehicles);
+        assert_eq!(l.sets[0].extra.get("color"), Some(&json!("rot")));
+        assert_eq!(l.sets[0].routes[0].extra.get("note"), Some(&json!(1)));
+    }
+
+    #[test]
+    fn put_refuses_bad_sets_and_changes_nothing() {
+        let mut l = TrainSetList::default();
+        l.put(None, "Zug", Vec::new(), two()).unwrap();
+        let before = l.clone();
+        assert_eq!(l.put(None, " Zug", Vec::new(), two()), Err(EditError::DuplicateName));
+        assert_eq!(l.put(None, "  ", Vec::new(), two()), Err(EditError::EmptyName));
+        assert_eq!(l.put(None, "B", Vec::new(), two()[..1].to_vec()), Err(EditError::TooFewVehicles));
+        assert_eq!(l.put(None, "B", vec![route("", "x")], two()), Err(EditError::RouteWithoutId));
+        assert_eq!(l.put(Some("weg"), "B", Vec::new(), two()), Err(EditError::NotFound("weg".into())));
+        assert_eq!(l, before);
+        assert_eq!(l.unique_name("Zug"), "Zug 2");
+        assert_eq!(l.unique_name("Frei"), "Frei");
+    }
+
+    #[test]
+    fn modify_writes_the_change_and_leaves_a_broken_file_alone() {
+        let dir = scratch("modify");
+        let path = file_in(&dir);
+        let (list, _) = modify(&path, |l| l.put(None, "Zug", Vec::new(), two())).unwrap();
+        assert_eq!(load(&path).unwrap(), list);
+        assert!(matches!(modify(&path, |l| l.delete("weg")), Err(ModifyError::Edit(_))));
+        assert_eq!(load(&path).unwrap(), list);
+        fs::write(&path, "kaputt").unwrap();
+        assert!(matches!(modify(&path, |l| l.add("x", Vec::new())), Err(ModifyError::Store(_))));
+        assert_eq!(fs::read_to_string(&path).unwrap(), "kaputt");
+    }
+
+    #[test]
+    fn fragments_are_replaced_by_their_vehicles() {
+        let frag = |id: &str, flipped| vehicle("P", "Q", &format!("PreLoad\\{id}.xml"), flipped);
+        let read = |b: &BlueprintRef| match b.id.as_str() {
+            "PreLoad\\ab.xml" => Some(vec![vehicle("P", "Q", "a", false), vehicle("P", "Q", "b", true)]),
+            "PreLoad\\nest.xml" => Some(vec![frag("ab", true)]),
+            "PreLoad\\self.xml" => Some(vec![frag("self", false)]),
+            _ => None,
+        };
+        let plain = vehicle("P", "Q", "x", false);
+        let got = expand_fragments(&[plain.clone(), frag("ab", false), frag("ab", true)], &read).unwrap();
+        let brief = |v: &[Vehicle]| v.iter().map(|x| (x.blueprint.id.clone(), x.flipped)).collect::<Vec<_>>();
+        let want = [("x", false), ("a", false), ("b", true), ("b", false), ("a", true)];
+        assert_eq!(brief(&got), want.map(|(a, f)| (a.to_string(), f)).to_vec());
+        let nested = expand_fragments(&[frag("nest", false)], &read).unwrap();
+        assert_eq!(brief(&nested), vec![("b".to_string(), false), ("a".to_string(), true)]);
+        assert_eq!(expand_fragments(&[frag("self", false)], &read), Err(frag("self", false).blueprint));
+        assert_eq!(expand_fragments(&[frag("weg", false)], &read), Err(frag("weg", false).blueprint));
+    }
+
+    /// The first list of an empty set must not be narrowed to some class.
+    #[test]
+    fn an_empty_blueprint_has_no_class() {
+        let empty = BlueprintRef { provider: String::new(), product: String::new(), id: String::new() };
+        assert_eq!(crate::vehicle_cache::guess_class(&empty), crate::vehicle_cache::VehicleClass::Unknown);
+    }
+
+    #[test]
+    fn search_named_also_finds_readable_names() {
+        let l = search_list();
+        let name = |b: &BlueprintRef| if b.id == "ellok.xml" { "Baureihe Hundert".to_string() } else { String::new() };
+        assert_eq!(names(&l.search_named("hundert müller", &name)), vec!["Müller Zug"]);
+        assert_eq!(l.search_named("", &name).len(), 3);
+        assert!(l.search_named("zweihundert", &name).is_empty());
     }
 }

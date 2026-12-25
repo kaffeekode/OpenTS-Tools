@@ -46,6 +46,7 @@ const FILES: &[&str] = &[
     include_str!("../locales/stock_view.tsv"),
     include_str!("../locales/view.tsv"),
     include_str!("../locales/theme.tsv"),
+    include_str!("../locales/train_sets_view.tsv"),
     include_str!("../locales/update_view.tsv"),
     include_str!("../locales/vehicle_store.tsv"),
 ];

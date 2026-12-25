@@ -9,12 +9,19 @@ impl App {
     pub(crate) fn consists_ui(&mut self, ui: &mut egui::Ui) {
         self.qd_ui(ui.ctx());
         // an open consist has the page to itself
-        if self.cons.edit.is_some() {
-            self.consist_editor(ui);
+        if let Some(ed) = &self.cons.edit {
+            if ed.set.is_some() {
+                self.train_set_editor(ui);
+            } else {
+                self.consist_editor(ui);
+            }
+            self.train_set_dialogs(ui.ctx());
             return;
         }
         let mut load_folder: Option<PathBuf> = None;
         let mut start_edit: Option<usize> = None;
+        let mut take_over: Option<usize> = None;
+        let mut show_sets = false;
         let mut rescan = !self.cons.scanned;
         self.cons.scanned = true;
 
@@ -31,12 +38,17 @@ impl App {
                         if ui.add_enabled(!self.cons.scanning, egui::Button::new(i18n::tr("↻ Neu suchen")).small()).clicked() {
                             rescan = true;
                         }
-                        if self.cons.scanning {
+                        // while the list is still empty, its own spinner is shown there
+                        if self.cons.scanning && !self.cons.folders.is_empty() {
                             ui.spinner();
                         }
                     });
                 });
                 ui.label(RichText::new(i18n::tr("Ordner mit Consists und Fragmenten (PreLoad)")).color(MUTED).size(12.0));
+                ui.add_space(4.0);
+                if crate::view::list_row(ui, &i18n::tr("Verbände"), &i18n::tr("Eigene Fahrzeugfolgen"), self.cons.selected.is_none(), None) {
+                    show_sets = true;
+                }
                 ui.add_space(4.0);
                 ui.add(
                     egui::TextEdit::singleline(&mut self.cons.filter)
@@ -84,12 +96,7 @@ impl App {
             .frame(egui::Frame::new().fill(PANEL).inner_margin(Margin::symmetric(24, 18)))
             .show(ui, |ui| {
                 let Some(folder) = self.cons.selected.clone() else {
-                    ui.add_space(70.0);
-                    ui.vertical_centered(|ui| {
-                        ui.label(RichText::new("🚂").size(46.0).color(MUTED));
-                        ui.label(RichText::new(i18n::tr("Wähle links einen Ordner")).size(20.0).strong());
-                        ui.label(RichText::new(i18n::tr("Dann siehst du seine Consists und ob Fahrzeuge fehlen.")).color(MUTED));
-                    });
+                    self.train_sets_page(ui);
                     return;
                 };
                 let assets = PathBuf::from(self.railworks.trim()).join("Assets");
@@ -156,6 +163,9 @@ impl App {
                                 if ui.small_button(i18n::tr("Bearbeiten")).clicked() {
                                     start_edit = Some(idx);
                                 }
+                                if ui.small_button(i18n::tr("Als Verband übernehmen")).clicked() {
+                                    take_over = Some(idx);
+                                }
                             });
                             ui.collapsing(i18n::tr("Fahrzeuge anzeigen"), |ui| {
                                 for v in &c.consist.vehicles {
@@ -186,6 +196,18 @@ impl App {
             let c = &self.cons.files[i];
             self.cons.edit = Some(ConsistEdit::new(c.path.clone(), c.consist.name.clone(), c.consist.vehicles.clone()));
         }
+        if let Some(i) = take_over {
+            let c = &self.cons.files[i];
+            let name = if c.consist.name.is_empty() { c.path.file_stem().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default() } else { c.consist.name.clone() };
+            let vehicles = c.consist.vehicles.clone();
+            self.take_over_train_set(&name, &vehicles);
+        }
+        if show_sets {
+            self.cons.selected = None;
+            self.cons.files.clear();
+            self.cons.loading = false;
+        }
+        self.train_set_dialogs(ui.ctx());
         if let Some(folder) = load_folder {
             self.cons.selected = Some(folder);
             self.cons.files.clear();

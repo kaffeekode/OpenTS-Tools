@@ -42,10 +42,15 @@ impl App {
             .frame(egui::Frame::new().fill(SIDEBAR).stroke(Stroke::new(1.0, BORDER)).inner_margin(Margin::symmetric(16, 7)))
             .show(ui, |ui| {
                 ui.horizontal(|ui| {
-                    if self.busy() {
+                    // "Rollmaterial" shows its own spinner where the content appears: one is enough
+                    let own_spinner = self.tab == Tab::Consists;
+                    if self.busy() && !own_spinner {
                         ui.spinner();
                     }
-                    ui.label(RichText::new(&self.status).color(MUTED).size(13.0));
+                    // while the index is built the chip on the right already says so
+                    if !(self.index_building && self.status == i18n::tr("Asset-Index wird einmalig aufgebaut …")) {
+                        ui.label(RichText::new(&self.status).color(MUTED).size(13.0));
+                    }
                     ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
                         if self.index_building {
                             theme::chip(ui, i18n::tr("Asset-Index wird aufgebaut"), WARN);

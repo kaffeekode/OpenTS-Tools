@@ -28,6 +28,9 @@
 - Gespeicherte Consists werden beim Öffnen des Bereichs von selbst geladen
 - Nach dem Ändern der Szenario- oder Zug-Startzeit fuhren KI-Züge zu falschen Zeiten. Sie behalten jetzt ihre Uhrzeiten, außer du verschiebst sie mit; was nicht mehr passt, wird abgelehnt. Hast du so ein Szenario schon gespeichert, prüfe es bitte
 
+### Neu
+- Verbände unter Rollmaterial: eigene Fahrzeugfolgen mit Namen speichern, aus einem Consist übernehmen oder neu zusammenstellen und Strecken zuordnen (das Einsetzen im Szenario folgt später)
+
 ## 2026.12.25
 
 ### Neu

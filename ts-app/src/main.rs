@@ -47,6 +47,7 @@ mod scenario_vehicle_swap;
 mod scenario_workspace;
 mod stock_view;
 mod theme;
+mod train_sets_view;
 mod update_view;
 mod vehicle_pictures;
 mod vehicle_tiles;
@@ -67,6 +68,7 @@ use ts_core::editor::{find_in_files, open_document, save_document_numbered, File
 use ts_core::content::{find_objects, line_report, ObjectHit};
 use ts_core::consists::{check_consists_in, find_preload_folders, save_consist, ConsistFile, ConsistKind, Vehicle};
 use ts_core::route::BlueprintRef;
+use ts_core::train_sets::SetVehicle;
 use ts_core::dcsv::{parse_csv, read_dcsv_file, rows_to_csv, rows_to_dcsv};
 use ts_core::markers::read_markers;
 use ts_core::providers::provider_summary;
@@ -169,6 +171,8 @@ struct ConsistState {
     files: Vec<ConsistFile>,
     loading: bool,
     edit: Option<ConsistEdit>,
+    /// The page "Verbände", shown while no folder is chosen.
+    sets: train_sets_view::SetsPage,
 }
 
 /// A consist being edited.
@@ -176,11 +180,14 @@ struct ConsistState {
 struct ConsistEdit {
     path: PathBuf,
     name: String,
-    vehicles: Vec<Vehicle>,
+    /// A file's vehicles carry no loading state; a train set's do, and keep it through every change.
+    vehicles: Vec<SetVehicle>,
     /// Name and vehicles as in the file.
-    saved: (String, Vec<Vehicle>),
+    saved: (String, Vec<SetVehicle>),
     /// Vehicle lists before each change.
-    undo: Vec<Vec<Vehicle>>,
+    undo: Vec<Vec<SetVehicle>>,
+    /// Set while a train set is edited instead of a file (`path` is empty then).
+    set: Option<train_sets_view::SetEdit>,
     /// Selected positions (from 1), and where a Shift selection starts.
     sel: std::collections::BTreeSet<usize>,
     anchor: Option<usize>,

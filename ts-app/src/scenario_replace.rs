@@ -195,18 +195,21 @@ impl App {
         egui::Frame::new().inner_margin(Margin { left: 16, right: 16, top: 16, bottom: 12 }).show(ui, |ui| {
             ui.horizontal(|ui| {
                 let n = t.targets(scope).len();
-                let title = if let Some(p) = t.insert {
+                // an empty train set: nothing to go behind
+                let title = if t.insert == Some(0) {
+                    tr("Neues Fahrzeug")
+                } else if let Some(p) = t.insert {
                     tf("Neues Fahrzeug hinter Nr. {}", &[&p])
                 } else if t.same { tf("Ersatz für {} × {}", &[&n, &t.name]) } else { tf("Ersatz für {} Fahrzeuge", &[&n]) };
                 let class = crate::vehicle_store::want_label(want);
-                let sub = if t.missing { tf("{} · nicht installiert", &[&class]) } else { format!("{class} · {}", t.old.provider) };
+                let sub = if t.missing { tf("{} · nicht installiert", &[&class]) } else if t.old.provider.is_empty() { class } else { format!("{class} · {}", t.old.provider) };
                 let room = ui.available_width();
                 ui.allocate_ui_with_layout(vec2(room, 40.0), Layout::top_down(Align::Min), |ui| {
                     ui.spacing_mut().item_spacing.y = 2.0;
                     ui.add(egui::Label::new(RichText::new(title).size(15.0).strong().color(STRONG)).truncate()).on_hover_text(full_path(&t.old));
                     ui.add(egui::Label::new(RichText::new(sub).size(12.0).color(MUTED)).truncate());
                 });
-                if t.insert.is_some() {
+                if t.insert.is_some_and(|p| p > 0) {
                     ui.with_layout(Layout::right_to_left(Align::Min), |ui| {
                         if ui.button(tr("Fertig")).clicked() {
                             done = true;
@@ -447,7 +450,7 @@ impl App {
                                         }
                                     });
                                 }
-                                if ui.button(tr("Als Tauschregel speichern")).on_hover_text(tr("Merkt „bisher → neu“ in der Regeldatei neben dem Programm; die Regeln lassen sich später auf dieses oder mehrere angekreuzte Szenarien anwenden.")).clicked() {
+                                if !t.old.provider.is_empty() && ui.button(tr("Als Tauschregel speichern")).on_hover_text(tr("Merkt „bisher → neu“ in der Regeldatei neben dem Programm; die Regeln lassen sich später auf dieses oder mehrere angekreuzte Szenarien anwenden.")).clicked() {
                                     let preset = crate::scenario_swap_rules::load_presets().0.first().map(|p| p.name.clone()).filter(|n| !n.is_empty()).unwrap_or_else(|| tr("Meine Tauschregeln"));
                                     rule_note = Some(crate::scenario_swap_rules::add_rules(&preset, vec![ts_core::swap_rules::Rule { old: t.old.clone(), new: v.blueprint.clone() }]));
                                     ui.close();

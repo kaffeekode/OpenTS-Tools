@@ -87,7 +87,7 @@ impl App {
             self.close_wait = CloseWait::None;
             return;
         };
-        let name = ed.path.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default();
+        let name = if ed.set.is_some() { ed.name.clone() } else { ed.path.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default() };
         match ed_ask_dialog(ctx, &name) {
             None => self.cons.edit = Some(ed),
             Some(EdAnswer::Cancel) => {
