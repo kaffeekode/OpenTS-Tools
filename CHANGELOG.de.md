@@ -29,7 +29,8 @@
 - Nach dem Ändern der Szenario- oder Zug-Startzeit fuhren KI-Züge zu falschen Zeiten. Sie behalten jetzt ihre Uhrzeiten, außer du verschiebst sie mit; was nicht mehr passt, wird abgelehnt. Hast du so ein Szenario schon gespeichert, prüfe es bitte
 
 ### Neu
-- Verbände unter Rollmaterial: eigene Fahrzeugfolgen mit Namen speichern und Strecken zuordnen; alle installierten Consists stehen dort von selbst zur Auswahl, beim Bearbeiten entsteht eine eigene Kopie (das Einsetzen im Szenario folgt später)
+- Verbände unter Rollmaterial: eigene Fahrzeugfolgen mit Namen speichern und Strecken zuordnen; alle installierten Consists stehen dort von selbst zur Auswahl, beim Bearbeiten entsteht eine eigene Kopie
+- Verbände ins Szenario einsetzen: ausgewählte Fahrzeuge, ganze oder mehrere Züge ersetzen, mit Vorschau vorher/nachher; bekannte Verbände im Zug sind lila umrandet
 - Bei der ersten Anbieterwahl lassen sich jetzt auch einzelne Pakete eines Anbieters wählen
 
 ## 2026.12.25

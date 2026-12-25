@@ -118,6 +118,15 @@ impl PendingUi {
         self.changed(|s| s.forget_train(consist))
     }
 
+    /// Takes over marks that were made from these with one further undo step (a train set put in).
+    pub(crate) fn adopt(&mut self, marks: PendingSwaps) {
+        self.changed(|s| {
+            let added = usize::from(marks.step_count() > s.step_count());
+            *s = marks;
+            added
+        });
+    }
+
     /// Takes the last mark back. False when there is none.
     pub(crate) fn undo(&mut self) -> bool {
         self.changed(|s| usize::from(s.undo_last())) > 0

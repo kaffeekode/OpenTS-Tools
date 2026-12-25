@@ -39,6 +39,7 @@ const FILES: &[&str] = &[
     include_str!("../locales/scenario_pending.tsv"),
     include_str!("../locales/scenario_replace.tsv"),
     include_str!("../locales/scenario_saves_view.tsv"),
+    include_str!("../locales/scenario_sets_view.tsv"),
     include_str!("../locales/scenario_swap_rules.tsv"),
     include_str!("../locales/scenario_vehicle_swap.tsv"),
     include_str!("../locales/scenario_workspace.tsv"),

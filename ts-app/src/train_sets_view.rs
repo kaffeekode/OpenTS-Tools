@@ -273,6 +273,12 @@ impl App {
         ui.ctx().request_repaint();
     }
 
+    /// For the scenario view: the installed consists, kept up to date as on the page, and their generation.
+    pub(crate) fn installed_train_sets(&mut self, ui: &egui::Ui) -> (Arc<Vec<InstalledSet>>, u64) {
+        self.poll_installed(ui);
+        (self.cons.sets.installed.sets.clone(), self.cons.sets.installed.generation)
+    }
+
     /// Positions in the installed list that match the search, worked out again only when something changed.
     fn installed_hits(&mut self, cache: &VehicleCache) -> Arc<Vec<usize>> {
         let generations = (self.cons.sets.installed.generation, self.vehicle_generation());

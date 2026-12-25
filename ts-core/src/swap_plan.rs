@@ -373,12 +373,47 @@ impl PendingSwaps {
     /// Whether every mark fits the scenario text `xml` as it is read now (a dry run of the write).
     /// `file_start` is the scenario start as `ScenarioProperties.xml` has it now.
     pub fn check(&self, xml: &str, file_start: Option<f32>) -> std::result::Result<(), crate::scenario_marks::Refusal> {
+        self.dry_run(xml, file_start).map(drop)
+    }
+
+    /// The scenario text as it would be written, as far as it can be told without reading the new blueprints.
+    pub fn dry_run(&self, xml: &str, file_start: Option<f32>) -> std::result::Result<String, crate::scenario_marks::Refusal> {
         let mut out = xml.to_string();
         for (targets, new) in self.jobs() {
             out = vs::swap_vehicles(&out, &targets, &self.stand_in(&new), true).xml;
         }
         let added: Vec<NewVehicle> = self.edits.values().flat_map(|e| &e.add).map(|b| self.stand_in(b)).collect();
-        crate::scenario_marks::apply_scenario_xml_with(&out, &self.other, &self.edit_list(), &self.deletions(), &added, file_start).map(drop)
+        crate::scenario_marks::apply_scenario_xml_with(&out, &self.other, &self.edit_list(), &self.deletions(), &added, file_start)
+    }
+
+    /// Takes every mark of these vehicles (consist, position) away, also what was to be inserted behind them.
+    pub fn clear_vehicles(&mut self, keys: &[(usize, usize)]) -> usize {
+        self.remove_marks(keys, false)
+    }
+
+    /// Makes one undo step of all steps after the first `from`.
+    pub fn merge_steps(&mut self, from: usize) {
+        if self.steps.len() <= from + 1 {
+            return;
+        }
+        let later = self.steps.split_off(from);
+        let mut one = Step::default();
+        let (mut assigns, mut deletes, mut edits) = (BTreeSet::new(), BTreeSet::new(), BTreeSet::new());
+        for step in later {
+            // undo goes back to what was there before the first of them
+            one.assigns.extend(step.assigns.into_iter().filter(|x| assigns.insert(x.0)));
+            one.deletes.extend(step.deletes.into_iter().filter(|x| deletes.insert(x.0)));
+            one.edits.extend(step.edits.into_iter().filter(|x| edits.insert(x.0)));
+            one.other = one.other.or(step.other);
+        }
+        self.steps.push(one);
+    }
+
+    /// The marks without the trains to be deleted, so that the consists keep their numbers in a dry run.
+    pub fn without_deleted_trains(&self) -> PendingSwaps {
+        let mut out = self.clone();
+        out.other.gone.clear();
+        out
     }
 
     /// The targets that have no assignment or deletion yet.

@@ -41,6 +41,7 @@ mod scenario_list_view;
 mod scenario_pending;
 mod scenario_replace;
 mod scenario_saves_view;
+mod scenario_sets_view;
 mod scenario_swap_rules;
 mod timetable_view;
 mod scenario_vehicle_swap;

@@ -263,6 +263,16 @@ pub(crate) struct WsState {
     suggest_n: Option<(SuggestKey, usize)>,
     /// The list keys of this frame.
     pub keys: NavKeys,
+    /// Train sets: the frames in the tiles and the window "Durch Verband ersetzen".
+    pub sets: crate::scenario_sets_view::SetsUi,
+}
+
+impl WsState {
+    /// Ends picking a vehicle to insert and forgets the selected new one.
+    pub(crate) fn clear_insert(&mut self) {
+        self.insert = None;
+        self.new_sel = None;
+    }
 }
 
 /// Missing vehicles (normalised blueprint in `missing`) of `consists` without a mark.
@@ -580,6 +590,8 @@ impl App {
             _ => {}
         }
         self.editor_dialogs(ui, &mut st, folder, &sc);
+        let can_mark = loose && st.ed.consists_pending.is_none() && !st.ed.ws.pend.is_saving();
+        self.sets_window(ui, &mut st, folder, can_mark);
         if st.rules.is_some() {
             self.rules_window(ui, &mut st);
         }
@@ -598,7 +610,7 @@ impl App {
     fn ws_keys(&mut self, ui: &egui::Ui, st: &mut ScenUi, folder: &str) {
         let ctx = ui.ctx().clone();
         st.ed.ws.keys = NavKeys::default();
-        if st.ed.dialog.is_some() || st.ed.ws.pend.modal_open() || st.rules.is_some() {
+        if st.ed.dialog.is_some() || st.ed.ws.pend.modal_open() || st.rules.is_some() || st.ed.ws.sets.open() {
             return;
         }
         let menu_open = egui::Popup::is_any_open(&ctx);
@@ -972,6 +984,10 @@ impl App {
             st.ed.reload_consists = true;
             ui.close();
         }
+        if ui.add_enabled(!consists.is_empty(), egui::Button::new(tr("Mehrere Züge durch Verband ersetzen …"))).clicked() {
+            st.ed.ws.sets.request = Some((st.ed.consist_sel, crate::scenario_sets_view::Mode::Many));
+            ui.close();
+        }
     }
 
     /// The actions on train `c` (the selected one, as it will be): remove its marks, rename, start time, start
@@ -1015,6 +1031,10 @@ impl App {
                 ui.close();
             }
             crate::scenario_editor_consists::train_menu_more(ui, st, c, mark);
+            if ui.button(tr("Zug durch Verband ersetzen …")).clicked() {
+                st.ed.ws.sets.request = Some((Some(c.index), crate::scenario_sets_view::Mode::Train));
+                ui.close();
+            }
             ui.separator();
             if ui.button(RichText::new(tr("Zum Löschen vormerken")).color(BAD)).on_hover_text(tr("Der Zug bleibt bis „Speichern“ in der Datei; Strg+Z nimmt die Vormerkung zurück.")).clicked() {
                 act = Some(Act::Train(Train::Delete));
@@ -1309,6 +1329,15 @@ impl App {
         let marked = c.vehicles.iter().filter(|v| pending.is_marked(c.index, v.pos)).count();
         // tiles: runs of equal vehicles (same blueprint, same mark) in long trains
         let keys: Vec<(String, Option<String>, String)> = c.vehicles.iter().map(|v| (normalize(&v.blueprint.path()), if pending.is_deleted(c.index, v.pos) { Some(String::from("\u{0}delete")) } else { pending.get(c.index, v.pos).map(|a| normalize(&a.new.path())) }, format!("{:?}", pending.edit_of(c.index, v.pos).map(|e| (e.flip, &e.number, e.loaded, e.drive, e.copies, &e.add, &e.flip_new, e.drive_new, (!e.add.is_empty()).then_some(v.pos)))))).collect();
+        let standing = self.standing_sets(ui, st, &pending, c);
+        let mut keys = keys;
+        for (n, (_, positions)) in standing.iter().enumerate() {
+            for (k, v) in c.vehicles.iter().enumerate() {
+                if positions.contains(&v.pos) {
+                    keys[k].2.push_str(&format!("#{n}"));
+                }
+            }
+        }
         let unfolded = &st.ed.ws.unfolded;
         let runs = group_runs(&keys, grouped, |r| c.vehicles[r].iter().any(|v| unfolded.contains(&(c.index, v.pos))));
         // the run each unfolded vehicle belongs to, to fold it again on double click
@@ -1526,7 +1555,14 @@ impl App {
                 }
             }
         }
+        if let Some(positions) = crate::scenario_sets_view::name_chips(ui, &standing) {
+            st.ed.ws.new_sel = None;
+            st.ed.vehicle_anchor = positions.first().copied();
+            st.ed.vehicles_sel = positions.into_iter().collect();
+        }
         let resps = self.strip(ui, &format!("ws_strip_{}", c.index), &mut tiles, per_row, tile_w);
+        let spans: Vec<Option<Vec<usize>>> = tiles.iter().zip(&added).map(|(t, j)| j.is_none().then(|| t.span.clone())).collect();
+        crate::scenario_sets_view::paint_frames(ui, &resps, &spans, &standing);
         if let Some((from, to)) = crate::vehicle_tiles::dropped(ui, &resps).filter(|_| mark && !locked) {
             // a folded run moves as one
             let of = |k: usize| -> Vec<ts_core::scenario_marks::Item> {
@@ -1612,6 +1648,10 @@ impl App {
                     open_blueprint_folder(index.as_deref(), &assets, &v.blueprint);
                     ui.close();
                 }
+                if ui.add_enabled(mark && !locked, egui::Button::new(tr("Durch Verband ersetzen …"))).clicked() {
+                    st.ed.ws.sets.request = Some((Some(c.index), crate::scenario_sets_view::Mode::Selection));
+                    ui.close();
+                }
                 ui.separator();
                 let doomed_one = st.ed.vehicles_sel.first().is_some_and(|p| pending.is_deleted(c.index, *p));
                 ui.add_enabled_ui(mark && !locked && one && !doomed_one, |ui| {
@@ -1682,9 +1722,15 @@ impl App {
             st.ed.vehicles_sel = c.vehicles.iter().filter(|v| normalize(&v.blueprint.path()) == k).map(|v| v.pos).collect();
         }
         ui.add_space(12.0);
-        if !inserting && ui.add_enabled(mark && !locked, egui::Button::new(tr("+ Fahrzeug hinzufügen"))).on_hover_text(tr("Fügt ein beliebiges Fahrzeug hinter dem gewählten ein, ohne Auswahl am Zugende.")).clicked() {
-            st.ed.ws.insert = Some(c.index); if let Some((_, pos, _)) = st.ed.ws.new_sel.take() { st.ed.vehicles_sel = [pos].into(); }
-        }
+        ui.horizontal(|ui| {
+            if !inserting && ui.add_enabled(mark && !locked, egui::Button::new(tr("+ Fahrzeug hinzufügen"))).on_hover_text(tr("Fügt ein beliebiges Fahrzeug hinter dem gewählten ein, ohne Auswahl am Zugende.")).clicked() {
+                st.ed.ws.insert = Some(c.index); if let Some((_, pos, _)) = st.ed.ws.new_sel.take() { st.ed.vehicles_sel = [pos].into(); }
+            }
+            if ui.add_enabled(mark && !locked, egui::Button::new(RichText::new(tr("Durch Verband ersetzen …")).color(crate::scenario_sets_view::VIOLET))).on_hover_text(tr("Ersetzt die gewählten Fahrzeuge, den Zug oder mehrere Züge durch einen Verband.")).clicked() {
+                let mode = if st.ed.vehicles_sel.is_empty() { crate::scenario_sets_view::Mode::Train } else { crate::scenario_sets_view::Mode::Selection };
+                st.ed.ws.sets.request = Some((Some(c.index), mode));
+            }
+        });
         ui.add_space(12.0);
         match &target {
             Some(t) => act = self.replacement_panel(ui, st, t, mark).or(act),
