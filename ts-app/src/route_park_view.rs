@@ -27,7 +27,7 @@ pub(crate) struct RoutePark {
     undo: Option<(Vec<String>, bool)>,
     /// What did not work.
     problem: Option<String>,
-    /// The box that says what hiding is good for: shown until closed once (`None` = setting not read yet).
+    /// The box that says what hiding is good for: shown until closed or until a route was hidden or shown (`None` = setting not read yet).
     hint: Option<bool>,
 }
 
@@ -110,6 +110,8 @@ impl App {
         to.sort_by(|a, b| a.folder.cmp(&b.folder));
         if !moved.is_empty() {
             self.park.undo = Some((moved, hide));
+            // whoever has used it does not need the hint any more
+            self.close_hiding_hint();
         }
     }
 
@@ -298,7 +300,15 @@ impl App {
             });
     }
 
-    /// What hiding routes is good for, above the list until it is closed.
+    /// Closes the hint for good.
+    fn close_hiding_hint(&mut self) {
+        self.park.hint = Some(false);
+        if let Err(e) = crate::vehicle_pictures::save_setting(HINT, "0") {
+            self.status = e.to_string();
+        }
+    }
+
+    /// What hiding routes is good for, above the list until it is closed or the function was used.
     fn hiding_hint(&mut self, ui: &mut egui::Ui) {
         let show = *self.park.hint.get_or_insert_with(|| crate::vehicle_pictures::setting(HINT).as_deref() != Some("0"));
         if !show {
@@ -310,10 +320,7 @@ impl App {
                 ui.label(RichText::new(tr("Aufgaben im Spiel schneller finden")).strong());
                 ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
                     if ui.small_button("✕").on_hover_text(tr("Hinweis schließen")).clicked() {
-                        self.park.hint = Some(false);
-                        if let Err(e) = crate::vehicle_pictures::save_setting(HINT, "0") {
-                            self.status = e.to_string();
-                        }
+                        self.close_hiding_hint();
                     }
                 });
             });
