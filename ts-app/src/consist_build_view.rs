@@ -19,8 +19,10 @@ use crate::i18n::{tf, tr};
 #[derive(Default)]
 struct State {
     ts_dir: String,
-    saved: Vec<SavedConsist>,
-    loaded: bool,
+    /// The loaded `ConsistTemplates.bin`; without it nothing can be added or saved.
+    lib: Option<cb::Library>,
+    /// Install the list was loaded from on its own, so that a failed load is not repeated every frame.
+    tried: Option<PathBuf>,
     sel: Option<usize>,
     grid_sel: Vec<bool>,
     new_name: String,
@@ -90,57 +92,81 @@ impl App {
     }
 }
 
+/// Why "Save", "Add new" and "Generate" are off.
+fn load_first() -> String {
+    tr("Die gespeicherten Consists sind nicht geladen. „Laden“ versucht es erneut.")
+}
+
 /// Returns whether the asset index is wanted but not built yet.
 fn saved_part(ui: &mut egui::Ui, s: &mut State, rw: &std::path::Path, index: Option<&ts_core::AssetIndex>, serz: &std::path::Path, work: &std::path::Path) -> bool {
     ui.label(RichText::new(texts::SAVED_CONSISTS).strong());
+    // another RailWorks folder was chosen: the list belongs to the old one
+    if s.lib.as_ref().is_some_and(|l| !l.belongs_to(rw)) {
+        s.lib = None;
+        s.sel = None;
+        s.grid_sel.clear();
+    }
+    // load on opening, so that nothing has to be clicked before adding or saving
+    let auto = s.lib.is_none() && s.tried.as_deref() != Some(rw) && serz.is_file();
     ui.horizontal(|ui| {
-        if ui.button(tr("Laden")).clicked() {
-            match cb::load_saved(rw, serz, work) {
+        if ui.button(tr("Laden")).clicked() || auto {
+            s.tried = Some(rw.to_path_buf());
+            s.sel = None;
+            s.grid_sel.clear();
+            match cb::Library::load(rw, serz, work) {
                 Ok(l) => {
-                    s.msg = if l.is_empty() { texts::NO_SAVED.replace('\n', " ") } else { tf("{} gespeicherte Consists.", &[&l.len()]) };
-                    s.saved = l;
-                    s.loaded = true;
-                    s.sel = None;
-                    s.grid_sel.clear();
+                    let n = l.consists.len();
+                    s.msg = if n == 0 { texts::NO_SAVED.replace('\n', " ") } else { tf("{} gespeicherte Consists.", &[&n]) };
+                    s.lib = Some(l);
                 }
-                Err(e) => s.msg = e.to_string(),
+                Err(e) => {
+                    s.msg = e.to_string();
+                    s.lib = None;
+                }
             }
         }
-        if ui.button(tr("Speichern")).clicked() {
-            s.msg = match cb::write_saved(rw, &s.saved, serz, work) {
-                Ok(()) => texts::WRITTEN.to_string(),
-                Err(e) => format!("{} ({e})", texts::NOT_WRITTEN.replace('\n', " ")),
-            };
+        if ui.add_enabled(s.lib.is_some(), egui::Button::new(tr("Speichern"))).on_disabled_hover_text(load_first()).clicked() {
+            if let Some(lib) = s.lib.as_mut() {
+                s.msg = match lib.save(serz, work) {
+                    Ok(true) => {
+                        s.grid_sel.clear();
+                        texts::WRITTEN.to_string()
+                    }
+                    Ok(false) => tr("Nicht gespeichert: Die Datei wurde seit dem Laden geändert. Bitte neu laden; die ungespeicherten Änderungen gehen dabei verloren."),
+                    Err(e) => format!("{} ({e})", texts::NOT_WRITTEN.replace('\n', " ")),
+                };
+            }
         }
         ui.text_edit_singleline(&mut s.new_name);
-        if ui.button(texts::ADD_NEW).clicked() && !s.new_name.trim().is_empty() {
-            let mut rng = Rng::from_time();
-            let c = SavedConsist { id: rng.next_id(), name: s.new_name.trim().to_string(), key: rng.guid(), entries: Vec::new() };
-            s.saved.push(c);
-            s.sel = Some(s.saved.len() - 1);
-            s.grid_sel.clear();
-            s.new_name.clear();
-        }
-    });
-    if !s.loaded {
-        return false;
-    }
-    egui::ScrollArea::vertical().id_salt("cb_saved").max_height(120.0).show(ui, |ui| {
-        for i in 0..s.saved.len() {
-            let label = tf("{} ({} Fahrzeuge)", &[&s.saved[i].name, &s.saved[i].entries.len()]);
-            if ui.selectable_label(s.sel == Some(i), label).clicked() {
-                s.sel = Some(i);
-                s.grid_sel = vec![false; s.saved[i].entries.len()];
+        if ui.add_enabled(s.lib.is_some(), egui::Button::new(texts::ADD_NEW)).on_disabled_hover_text(load_first()).clicked() && !s.new_name.trim().is_empty() {
+            if let Some(lib) = s.lib.as_mut() {
+                let mut rng = Rng::from_time();
+                let c = SavedConsist { id: rng.next_id(), name: s.new_name.trim().to_string(), key: rng.guid(), entries: Vec::new() };
+                lib.consists.push(c);
+                s.sel = Some(lib.consists.len() - 1);
+                s.grid_sel.clear();
+                s.new_name.clear();
             }
         }
     });
-    let Some(i) = s.sel.filter(|&i| i < s.saved.len()) else { return false };
+    let Some(lib) = s.lib.as_mut() else { return false };
+    let saved = &mut lib.consists;
+    egui::ScrollArea::vertical().id_salt("cb_saved").max_height(120.0).show(ui, |ui| {
+        for i in 0..saved.len() {
+            let label = tf("{} ({} Fahrzeuge)", &[&saved[i].name, &saved[i].entries.len()]);
+            if ui.selectable_label(s.sel == Some(i), label).clicked() {
+                s.sel = Some(i);
+                s.grid_sel = vec![false; saved[i].entries.len()];
+            }
+        }
+    });
+    let Some(i) = s.sel.filter(|&i| i < saved.len()) else { return false };
     let mut need_index = false;
-    s.grid_sel.resize(s.saved[i].entries.len(), false);
+    s.grid_sel.resize(saved[i].entries.len(), false);
     ui.horizontal(|ui| {
         if ui.button(texts::DELETE).clicked() {
             let rows: Vec<usize> = (0..s.grid_sel.len()).filter(|&k| s.grid_sel[k]).collect();
-            s.msg = match cb::delete_rows(&mut s.saved[i].entries, &rows) {
+            s.msg = match cb::delete_rows(&mut saved[i].entries, &rows) {
                 Ok(()) => String::new(),
                 Err(m) => m.to_string(),
             };
@@ -148,24 +174,24 @@ fn saved_part(ui: &mut egui::Ui, s: &mut State, rw: &std::path::Path, index: Opt
         }
         if ui.button(texts::FLIP).clicked() {
             let rows: Vec<usize> = (0..s.grid_sel.len()).filter(|&k| s.grid_sel[k]).collect();
-            cb::flip_rows(&mut s.saved[i].entries, &rows);
+            cb::flip_rows(&mut saved[i].entries, &rows);
         }
         if ui.button(texts::RENAME).clicked() && !s.new_name.trim().is_empty() {
-            s.saved[i].name = s.new_name.trim().to_string();
+            saved[i].name = s.new_name.trim().to_string();
         }
         if ui.button(texts::CLEAR_GRID).clicked() {
-            s.saved[i].entries.clear();
+            saved[i].entries.clear();
             s.grid_sel.clear();
         }
         if ui.button(tr("Consist löschen")).clicked() {
-            s.saved.remove(i);
+            saved.remove(i);
             s.sel = None;
             s.grid_sel.clear();
         }
         if ui.button(tr("Fehlende prüfen")).clicked() {
             match index {
                 Some(index) => {
-                    let m = cb::missing_entries(index, &s.saved[i].entries);
+                    let m = cb::missing_entries(index, &saved[i].entries);
                     s.msg = if m.is_empty() { tr("Alle Fahrzeuge vorhanden.") } else { format!("{}: {}", texts::MISSING_STOCK, m.join(", ")) };
                 }
                 None => {
@@ -177,21 +203,21 @@ fn saved_part(ui: &mut egui::Ui, s: &mut State, rw: &std::path::Path, index: Opt
     });
     let pick = s.pool_sel.iter().filter_map(|&k| s.pool.get(k)).map(cb::row_entry).collect::<Vec<_>>();
     ui.horizontal(|ui| {
-        let after = (0..s.grid_sel.len()).rev().find(|&k| s.grid_sel[k]).or(if s.saved[i].entries.is_empty() { None } else { Some(s.saved[i].entries.len() - 1) });
+        let after = (0..s.grid_sel.len()).rev().find(|&k| s.grid_sel[k]).or(if saved[i].entries.is_empty() { None } else { Some(saved[i].entries.len() - 1) });
         if ui.button(texts::INSERT_AFTER).clicked() {
-            s.msg = cb::insert_after(&mut s.saved[i].entries, after, &pick).err().map(str::to_string).unwrap_or_default();
+            s.msg = cb::insert_after(&mut saved[i].entries, after, &pick).err().map(str::to_string).unwrap_or_default();
             s.grid_sel.clear();
         }
         ui.add(egui::DragValue::new(&mut s.times).range(1..=200));
         if ui.button(texts::INSERT_MULTI).clicked() {
             let t = s.times;
-            s.msg = cb::insert_multiple(&mut s.saved[i].entries, after, &pick, t).err().map(str::to_string).unwrap_or_default();
+            s.msg = cb::insert_multiple(&mut saved[i].entries, after, &pick, t).err().map(str::to_string).unwrap_or_default();
             s.grid_sel.clear();
         }
     });
     egui::ScrollArea::vertical().id_salt("cb_grid").max_height(220.0).show(ui, |ui| {
-        for k in 0..s.saved[i].entries.len() {
-            let label = bp_label(&s.saved[i].entries[k]);
+        for k in 0..saved[i].entries.len() {
+            let label = bp_label(&saved[i].entries[k]);
             ui.checkbox(&mut s.grid_sel[k], label);
         }
     });
@@ -249,7 +275,8 @@ fn pool_part(ui: &mut egui::Ui, s: &mut State) {
         let hint = tr("0 = nur ein Wagentyp, 10 = völlig gemischt");
         ui.label(tr("Mischung:")).on_hover_text(&hint);
         ui.add(egui::DragValue::new(&mut s.gen_random).range(0..=10)).on_hover_text(hint);
-        if ui.button(tf("{} (neues Consist)", &[&texts::GENERATE])).clicked() {
+        let generate = egui::Button::new(tf("{} (neues Consist)", &[&texts::GENERATE]));
+        if ui.add_enabled(s.lib.is_some(), generate).on_disabled_hover_text(load_first()).clicked() {
             // pool rows selected = wagons to draw from; the first selected engine (if any) is the loco
             let loco = s.pool_sel.iter().copied().find(|&k| s.pool[k].blueprint == "EngineBlueprint");
             s.gen_loco = loco;
@@ -258,11 +285,12 @@ fn pool_part(ui: &mut egui::Ui, s: &mut State) {
             let entries = cb::generate_consist(&wagons, loco.map(|k| &s.pool[k]), s.gen_count, s.gen_flip, s.gen_random, &mut Rng::from_time());
             let mut rng = Rng::from_time();
             let name = if s.new_name.trim().is_empty() { "Generated consist".to_string() } else { s.new_name.trim().to_string() };
-            s.saved.push(SavedConsist { id: rng.next_id(), name, key: rng.guid(), entries });
-            s.loaded = true;
-            s.sel = Some(s.saved.len() - 1);
-            s.grid_sel.clear();
-            s.msg = tr("Consist erzeugt; unter Gespeicherte Consists prüfen und speichern.");
+            if let Some(lib) = s.lib.as_mut() {
+                lib.consists.push(SavedConsist { id: rng.next_id(), name, key: rng.guid(), entries });
+                s.sel = Some(lib.consists.len() - 1);
+                s.grid_sel.clear();
+                s.msg = tr("Consist erzeugt; unter Gespeicherte Consists prüfen und speichern.");
+            }
         }
     });
 }
@@ -282,7 +310,11 @@ fn scenario_part(ui: &mut egui::Ui, s: &mut State, rw: &std::path::Path, serz: &
         if ui.button(texts::SAVE_NAMED).clicked() {
             s.msg = match ts_core::editor::open_document(&sp, serz, work) {
                 Ok(xml) if !s.loose_name.trim().is_empty() => match cb::save_named_consist(rw, &xml, s.consist_no, s.loose_name.trim(), serz, work) {
-                    Ok(()) => texts::WRITTEN.to_string(),
+                    // show it in the loaded list; if that fails, "Save" refuses until the list is loaded again
+                    Ok(()) => match s.lib.as_mut().filter(|l| l.belongs_to(rw)).map(|l| l.take_appended(serz, work)) {
+                        Some(Err(e)) => e.to_string(),
+                        _ => texts::WRITTEN.to_string(),
+                    },
                     Err(e) => e.to_string(),
                 },
                 Ok(_) => tr("Kein Name."),

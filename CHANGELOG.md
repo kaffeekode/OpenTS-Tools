@@ -7,6 +7,10 @@
 - Archives that cannot be read are now named instead of being skipped silently
 - "Check missing" in the consist builder reported everything inside .ap archives as missing
 - Stop, arrival and work order times were wrong when a train's stored start time differs from the scenario's. If you edited such a timetable before, please check it
+- The chosen RailWorks folder and language were forgotten at every restart, also after an update. Please set them once more
+- Saving in the consist builder removed data from saved consists you had not changed
+- Saving in the consist builder could delete saved consists: without loading first, or after "Save as Named Consist"
+- Saved consists now load by themselves when the section is opened
 
 ## 2026.12.25
 

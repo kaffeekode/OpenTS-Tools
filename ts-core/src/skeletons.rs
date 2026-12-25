@@ -95,13 +95,16 @@ pub fn consist_name(id: &str, name: &str, key: &str) -> String {
 }
 
 /// One `cConsistTemplateEntry` (a vehicle of the consist).
-pub fn consist_entry(id: &str, provider: &str, product: &str, blueprint_id: &str, flipped: bool) -> String {
+pub fn consist_entry(id: &str, provider: &str, product: &str, blueprint_id: &str, flipped: bool, loaded: Option<bool>) -> String {
     let mut s = String::new();
     put(&mut s, 4, &format!("<cConsistTemplateEntry d:id=\"{id}\">"));
     put(&mut s, 5, "<Blueprint>");
     absolute_id(&mut s, 6, provider, product, blueprint_id);
     put(&mut s, 5, "</Blueprint>");
     put(&mut s, 5, &format!("<Flipped d:type=\"bool\">{}</Flipped>", u8::from(flipped)));
+    if let Some(loaded) = loaded {
+        put(&mut s, 5, &format!("<Loaded d:type=\"bool\">{}</Loaded>", u8::from(loaded)));
+    }
     put(&mut s, 4, "</cConsistTemplateEntry>");
     s
 }
@@ -217,7 +220,7 @@ mod tests {
 
     #[test]
     fn builders_produce_game_format() {
-        let e = consist_entry("9", "P", "Q", "R\\x.xml", true);
+        let e = consist_entry("9", "P", "Q", "R\\x.xml", true, None);
         assert!(e.contains("<Flipped d:type=\"bool\">1</Flipped>") && e.contains("<BlueprintID d:type=\"cDeltaString\">R\\x.xml</BlueprintID>"));
         assert!(consist_header("42").contains("d:id=\"42\""));
         assert!(provider_entry("5", "A", "B").contains("<iBlueprintLibrary-cBlueprintSetID d:id=\"5\">"));

@@ -8,7 +8,8 @@
 //!   `eeeee` flipped); the order header, consists, `</Record></cRecordSet>`; the `.bak` copy before writing; the message texts.
 //! * FORMAT of the file seen in a real `ConsistTemplates.xml` of the game (Content folder): `cConsistTemplate` with
 //!   `Name`/localised string, `ConsistEntry` of `cConsistTemplateEntry` (Provider, Product, BlueprintID, Flipped 0/1).
-//!   No `Loaded` element is written.
+//!   The game's own file also has `Loaded` per vehicle and data after `ConsistEntry` (`Revision`, `LocoName`, `ID`, …):
+//!   [`Library::save`] keeps the text of unchanged consists, see [`rewrite_saved`].
 //! * ASSUMED / NOT VERIFIED: the value written for `eeeee` ("0"/"1" as in the game's own file), the random ids, which language
 //!   slots get the name (all five filled ones), the algorithm of "Generate consist" (here: loco first, then N random wagons),
 //!   the place where "Add saved loose consist" inserts (after the last `</cConsist>`), the layout of "Find Available".
@@ -41,6 +42,7 @@ pub mod texts {
     pub const NOT_SAVED: &str = "You have not saved the ConsistTemplate.bin file"; // 580
     pub const NO_INDEX_FILE: &str = "You do not appear to have an index file named Index.csv.\nEither generate a new one from the Edit Assets screen or\nselect one from the 'Files menu'.";
     pub const NO_SAVED: &str = "You currently don't have any saved consists.\nDo you wish to create some?";
+    pub const NOT_SAFE: &str = "The file has parts that cannot be kept with these changes.";
     pub const INVALID: &str = "This Consist Template file appears to be invalid.";
     pub const NOT_WRITTEN: &str = "Your new ConsistTemplate.bin file was not written.\nNo changes have been made to the original.";
     pub const WRITTEN: &str = "Your new ConsistTemplate.bin file is now ready for use.";
@@ -126,6 +128,8 @@ fn tag_text(s: &str, tag: &str) -> Option<String> {
 pub struct SavedEntry {
     pub blueprint: BlueprintRef,
     pub flipped: bool,
+    /// `Loaded` as read from the file; `None` (a vehicle added here) writes no element.
+    pub loaded: Option<bool>,
 }
 
 /// One `cConsistTemplate`.
@@ -169,7 +173,8 @@ pub fn parse_saved(xml: &str) -> Option<Vec<SavedConsist>> {
             at = ee.max(es + 1);
             if let Some(bp) = extract_blueprints(e).ok().and_then(|v| v.into_iter().next()) {
                 let flipped = tag_text(e, "Flipped").map(|f| f == "1" || f.eq_ignore_ascii_case("eTrue") || f == "true").unwrap_or(false);
-                entries.push(SavedEntry { blueprint: bp, flipped });
+                let loaded = tag_text(e, "Loaded").map(|l| l == "1" || l.eq_ignore_ascii_case("eTrue") || l == "true");
+                entries.push(SavedEntry { blueprint: bp, flipped, loaded });
             }
         }
         out.push(SavedConsist { id, name, key, entries });
@@ -190,6 +195,7 @@ pub fn consist_xml(c: &SavedConsist, rng: &mut Rng) -> String {
             &esc(&e.blueprint.product),
             &esc(&e.blueprint.id),
             e.flipped,
+            e.loaded,
         ));
     }
     s.push_str(&skeletons::consist_close());
@@ -230,13 +236,213 @@ pub fn load_saved(rw: &Path, serz: &Path, work: &Path) -> Result<Vec<SavedConsis
         return Ok(Vec::new());
     }
     let xml = editor::open_document(&p, serz, work)?;
-    parse_saved(&xml).ok_or_else(|| Error::Io(std::io::Error::other(texts::INVALID)))
+    saved_in(&xml).ok_or_else(|| Error::Io(std::io::Error::other(texts::INVALID)))
 }
 
-/// Writes the list as `ConsistTemplates.bin` (`.bak` of the old file by `save_document`).
-pub fn write_saved(rw: &Path, list: &[SavedConsist], serz: &Path, work: &Path) -> Result<()> {
-    let xml = saved_to_xml(list, &mut Rng::from_time());
-    editor::save_document(&saved_path(rw), &xml, serz, work)
+/// [`parse_saved`], but a `ConsistTemplates` document without any consist (all deleted) is an empty list.
+fn saved_in(xml: &str) -> Option<Vec<SavedConsist>> {
+    parse_saved(xml).or_else(|| empty_record(xml).then(Vec::new))
+}
+
+/// Whether the document holds nothing at all: `<Record/>`, or `<Record>` with only white space in it. A record with
+/// content the program does not know is not empty and must not be written over.
+fn empty_record(xml: &str) -> bool {
+    let Some(open) = xml.find("<Record").filter(|_| xml.contains("<cRecordSet")) else { return false };
+    let rest = &xml[open + "<Record".len()..];
+    if !rest.starts_with(['>', '/', ' ']) {
+        return false;
+    }
+    let Some(gt) = rest.find('>') else { return false };
+    rest[..gt].ends_with('/') || rest[gt + 1..].trim_start().starts_with("</Record>")
+}
+
+/// The text of the `cConsistTemplate` blocks as whole lines: `(start, end)`.
+fn template_blocks(xml: &str) -> Vec<(usize, usize)> {
+    const CLOSE: &str = "</cConsistTemplate>";
+    let mut out = Vec::new();
+    let mut pos = 0;
+    while let Some(i) = xml[pos..].find("<cConsistTemplate d") {
+        let open = pos + i;
+        let Some(e) = xml[open..].find(CLOSE) else { break };
+        let mut end = open + e + CLOSE.len();
+        pos = end;
+        let start = xml[..open].rfind('\n').map(|i| i + 1).filter(|&l| xml[l..open].trim().is_empty()).unwrap_or(open);
+        if xml[end..].starts_with("\r\n") {
+            end += 2;
+        } else if xml[end..].starts_with('\n') {
+            end += 1;
+        }
+        out.push((start, end));
+    }
+    out
+}
+
+/// The `(start, end)` of every `cConsistTemplateEntry` in a consist block, readable or not.
+fn entry_blocks(block: &str) -> Vec<(usize, usize)> {
+    let mut out = Vec::new();
+    let mut pos = 0;
+    while let Some(i) = block[pos..].find("<cConsistTemplateEntry") {
+        let start = pos + i;
+        let end = block[start..].find("</cConsistTemplateEntry>").map_or(block.len(), |e| start + e);
+        out.push((start, end));
+        pos = end.max(start + 1);
+    }
+    out
+}
+
+/// Sets the value of the `Flipped` element of one entry block; `None` if it has no element with a value.
+fn set_flipped(entry: &str, flipped: bool) -> Option<String> {
+    let open = entry.find("<Flipped ")?;
+    let gt = open + entry[open..].find('>')?;
+    if entry[..gt].ends_with('/') {
+        return None;
+    }
+    let to = gt + 1 + entry[gt + 1..].find("</Flipped>")?;
+    Some(format!("{}{}{}", &entry[..gt + 1], u8::from(flipped), &entry[to..]))
+}
+
+/// One consist that was in the file before. Unchanged: the old text, byte for byte. Same vehicles in the same order
+/// (renamed or flipped): the old text with only the name or the changed `Flipped` values replaced. Other vehicles:
+/// rebuilt, because the data after `ConsistEntry` (loco name, engine type, …) describes the old train. `None`: the
+/// consist was edited but cannot be written without losing or mixing up vehicles.
+fn rewrite_consist(old_block: &str, old: &SavedConsist, new: &SavedConsist, rng: &mut Rng) -> Option<String> {
+    if old == new {
+        return Some(old_block.to_string());
+    }
+    let spans = entry_blocks(old_block);
+    if spans.len() != old.entries.len() {
+        return None;
+    }
+    let same_vehicles = old.entries.len() == new.entries.len()
+        && old.entries.iter().zip(&new.entries).all(|(a, b)| a.blueprint == b.blueprint && a.loaded == b.loaded);
+    if !same_vehicles {
+        return Some(consist_xml(new, rng));
+    }
+    let mut block = old_block.to_string();
+    // from the back, so that the earlier positions stay valid
+    for ((start, end), (a, b)) in spans.into_iter().zip(old.entries.iter().zip(&new.entries)).rev() {
+        if a.flipped != b.flipped {
+            let entry = set_flipped(&old_block[start..end], b.flipped)?;
+            block.replace_range(start..end, &entry);
+        }
+    }
+    if old.name != new.name {
+        let fresh = consist_xml(new, rng);
+        let span = |s: &str| Some((s.find("<Name>")?, s.find("</Name>")?));
+        let ((a, b), (c, d)) = (span(&block)?, span(&fresh)?);
+        block.replace_range(a..b, &fresh[c..d]);
+    }
+    Some(block)
+}
+
+/// The new file text for `list`, keeping everything of `old_xml` that was not changed. `None` if `old_xml` is not a
+/// `ConsistTemplates` document of the known layout, or an edited consist cannot be written safely.
+pub fn rewrite_saved(old_xml: &str, list: &[SavedConsist], rng: &mut Rng) -> Option<String> {
+    if !old_xml.contains("<cRecordSet") {
+        return None;
+    }
+    let blocks = template_blocks(old_xml);
+    let (Some(&(first, _)), Some(&(_, last))) = (blocks.first(), blocks.last()) else {
+        return empty_record(old_xml).then(|| saved_to_xml(list, rng));
+    };
+    // anything between two consists would be lost
+    if blocks.windows(2).any(|w| !old_xml[w[0].1..w[1].0].trim().is_empty()) {
+        return None;
+    }
+    let old: Vec<(&str, SavedConsist)> = blocks
+        .iter()
+        .filter_map(|&(s, e)| Some((&old_xml[s..e], parse_saved(&old_xml[s..e])?.pop()?)))
+        .collect();
+    if old.len() != blocks.len() {
+        return None;
+    }
+    let mut s = old_xml[..first].to_string();
+    for c in list {
+        let mut same_id = old.iter().filter(|(_, o)| !c.id.is_empty() && o.id == c.id);
+        match (same_id.next(), same_id.next()) {
+            (Some((block, o)), None) => s.push_str(&rewrite_consist(block, o, c, rng)?),
+            // ids used twice: only an exact match is safe to copy
+            _ => match old.iter().find(|(_, o)| o == c) {
+                Some((block, _)) => s.push_str(block),
+                // the id is used twice and this one was edited: rebuilding must not drop an unreadable vehicle
+                None if old.iter().any(|(b, o)| o.id == c.id && entry_blocks(b).len() != o.entries.len()) => return None,
+                None => s.push_str(&consist_xml(c, rng)),
+            },
+        }
+    }
+    s.push_str(&old_xml[last..]);
+    Some(s)
+}
+
+/// The saved consists of one install while they are edited. Only a list that was loaded can be saved, and only over
+/// the state it was loaded from, so a save never removes a consist that the user has not seen and deleted.
+#[derive(Debug, Clone)]
+pub struct Library {
+    rw: PathBuf,
+    /// The list being edited.
+    pub consists: Vec<SavedConsist>,
+    /// What the file held when it was read last.
+    on_disk: Vec<SavedConsist>,
+}
+
+impl Library {
+    pub fn load(rw: &Path, serz: &Path, work: &Path) -> Result<Self> {
+        let consists = load_saved(rw, serz, work)?;
+        Ok(Self { rw: rw.to_path_buf(), on_disk: consists.clone(), consists })
+    }
+
+    /// Whether the list was loaded from this install.
+    pub fn belongs_to(&self, rw: &Path) -> bool {
+        self.rw == rw
+    }
+
+    /// Writes the list as `ConsistTemplates.bin` (`.bak` of the old file by `save_document`) and reads it again.
+    /// `Ok(false)`: the file no longer holds what was loaded, nothing was written.
+    pub fn save(&mut self, serz: &Path, work: &Path) -> Result<bool> {
+        let p = saved_path(&self.rw);
+        let old = if p.is_file() { Some(editor::open_document(&p, serz, work)?) } else { None };
+        let Some(xml) = next_text(old.as_deref(), &self.on_disk, &self.consists, &mut Rng::from_time())? else { return Ok(false) };
+        editor::save_document(&p, &xml, serz, work)?;
+        // the file is written; if reading it again fails, the old state stays and the next save asks to load again
+        if let Ok(fresh) = Self::load(&self.rw, serz, work) {
+            *self = fresh;
+        }
+        Ok(true)
+    }
+
+    /// Takes over consists that were appended to the file since it was read ([`save_named_consist`]); the edits in the
+    /// list stay as they are.
+    pub fn take_appended(&mut self, serz: &Path, work: &Path) -> Result<()> {
+        add_appended(load_saved(&self.rw, serz, work)?, &mut self.on_disk, &mut self.consists);
+        Ok(())
+    }
+}
+
+/// The text [`Library::save`] writes over `old` (`None`: there is no file). `Ok(None)`: the file does not hold
+/// `on_disk` any more, so nothing may be written.
+fn next_text(old: Option<&str>, on_disk: &[SavedConsist], consists: &[SavedConsist], rng: &mut Rng) -> Result<Option<String>> {
+    let fail = |m: &str| Error::Io(std::io::Error::other(m.to_string()));
+    let now = match old {
+        Some(x) => saved_in(x).ok_or_else(|| fail(texts::INVALID))?,
+        None => Vec::new(),
+    };
+    if now != on_disk {
+        return Ok(None);
+    }
+    Ok(Some(match old {
+        Some(x) => rewrite_saved(x, consists, rng).ok_or_else(|| fail(texts::NOT_SAFE))?,
+        None => saved_to_xml(consists, rng),
+    }))
+}
+
+/// Adds the consists of `now` that were not in the file before to both lists.
+fn add_appended(now: Vec<SavedConsist>, on_disk: &mut Vec<SavedConsist>, consists: &mut Vec<SavedConsist>) {
+    for c in now {
+        if !on_disk.contains(&c) {
+            on_disk.push(c.clone());
+            consists.push(c);
+        }
+    }
 }
 
 /// "Save as Named Consist" in the scenario editor: consist number `n` (1-based) of the scenario text becomes a new saved
@@ -246,6 +452,7 @@ pub fn save_named_consist(rw: &Path, scenario_xml: &str, n: usize, name: &str, s
         .ok_or_else(|| Error::Io(std::io::Error::other(texts::NO_CONSIST_SELECTED)))?;
     let p = saved_path(rw);
     let existing = if p.is_file() { Some(editor::open_document(&p, serz, work)?) } else { None };
+    let existing = existing.filter(|x| !empty_record(x));
     let xml = append_saved(existing.as_deref(), &c, &mut Rng::from_time())
         .ok_or_else(|| Error::Io(std::io::Error::other(texts::NOT_WRITTEN)))?;
     editor::save_document(&p, &xml, serz, work)
@@ -278,7 +485,7 @@ pub fn scenario_to_saved(xml: &str, n: usize, name: &str, rng: &mut Rng) -> Opti
         let ent = &block[es..ee];
         at = ee.max(es + 1);
         if let Some(bp) = extract_blueprints(ent).ok().and_then(|v| v.into_iter().next()) {
-            entries.push(SavedEntry { blueprint: bp, flipped: tag_text(ent, "Flipped").is_some_and(|f| f == "1") });
+            entries.push(SavedEntry { blueprint: bp, flipped: tag_text(ent, "Flipped").is_some_and(|f| f == "1"), loaded: None });
         }
     }
     if entries.is_empty() {
@@ -385,7 +592,7 @@ pub fn row_blueprint(r: &StockRow) -> BlueprintRef {
 }
 
 pub fn row_entry(r: &StockRow) -> SavedEntry {
-    SavedEntry { blueprint: row_blueprint(r), flipped: false }
+    SavedEntry { blueprint: row_blueprint(r), flipped: false, loaded: None }
 }
 
 /// Grid operations. `sel` = index of the selected row.
@@ -522,8 +729,8 @@ mod tests {
             name: "112 + 2x IR & Co".into(),
             key: "k-1".into(),
             entries: vec![
-                SavedEntry { blueprint: bp("VirtualRailroads", "vR_BR112", "RailVehicles\\Electric\\BR112\\Engine.xml"), flipped: false },
-                SavedEntry { blueprint: bp("TTB", "TTB_IC", "Wagons\\Aimz.xml"), flipped: true },
+                SavedEntry { blueprint: bp("VirtualRailroads", "vR_BR112", "RailVehicles\\Electric\\BR112\\Engine.xml"), flipped: false, loaded: None },
+                SavedEntry { blueprint: bp("TTB", "TTB_IC", "Wagons\\Aimz.xml"), flipped: true, loaded: None },
             ],
         }
     }
@@ -560,7 +767,7 @@ mod tests {
         let xml = "<cRecordSet><Record><cConsistTemplate d:id=\"1\"><Name><Localisation-cUserLocalisedString><English d:type=\"cDeltaString\"></English><German d:type=\"cDeltaString\">112 + 7x IR</German><Key d:type=\"cDeltaString\">abc</Key></Localisation-cUserLocalisedString></Name><ConsistEntry><cConsistTemplateEntry d:id=\"2\"><Blueprint><iBlueprintLibrary-cAbsoluteBlueprintID><BlueprintSetID><iBlueprintLibrary-cBlueprintSetID><Provider d:type=\"cDeltaString\">P</Provider><Product d:type=\"cDeltaString\">Q</Product></iBlueprintLibrary-cBlueprintSetID></BlueprintSetID><BlueprintID d:type=\"cDeltaString\">Wagons\\a.xml</BlueprintID></iBlueprintLibrary-cAbsoluteBlueprintID></Blueprint><Flipped d:type=\"bool\">1</Flipped><Loaded d:type=\"bool\">1</Loaded></cConsistTemplateEntry></ConsistEntry></cConsistTemplate></Record></cRecordSet>";
         let l = parse_saved(xml).unwrap();
         assert_eq!(l[0].name, "112 + 7x IR");
-        assert_eq!(l[0].entries, vec![SavedEntry { blueprint: bp("P", "Q", "Wagons\\a.xml"), flipped: true }]);
+        assert_eq!(l[0].entries, vec![SavedEntry { blueprint: bp("P", "Q", "Wagons\\a.xml"), flipped: true, loaded: Some(true) }]);
     }
 
     fn scenario() -> String {
@@ -657,11 +864,142 @@ mod tests {
         fs::create_dir_all(d.join("P").join("Q").join("W")).unwrap();
         fs::write(d.join("P").join("Q").join("W").join("a.bin"), "x").unwrap();
         let g = vec![
-            SavedEntry { blueprint: bp("P", "Q", "W\\a.xml"), flipped: false },
-            SavedEntry { blueprint: bp("P", "Q", "W\\b.xml"), flipped: false },
+            SavedEntry { blueprint: bp("P", "Q", "W\\a.xml"), flipped: false, loaded: None },
+            SavedEntry { blueprint: bp("P", "Q", "W\\b.xml"), flipped: false, loaded: None },
         ];
         let index = crate::AssetIndex::scan(&d).unwrap();
         assert_eq!(missing_entries(&index, &g), vec!["P\\Q\\W\\b.xml".to_string()]);
         let _ = fs::remove_dir_all(&d);
+    }
+
+    /// A file like the game's own (invented values): `Loaded` per vehicle and data after `ConsistEntry`.
+    fn game_file() -> String {
+        let entry = |id: u32, w: &str| format!("\t\t\t\t<cConsistTemplateEntry d:id=\"{id}\">\n\t\t\t\t\t<Blueprint><iBlueprintLibrary-cAbsoluteBlueprintID><BlueprintSetID><iBlueprintLibrary-cBlueprintSetID><Provider d:type=\"cDeltaString\">P</Provider><Product d:type=\"cDeltaString\">Q</Product></iBlueprintLibrary-cBlueprintSetID></BlueprintSetID><BlueprintID d:type=\"cDeltaString\">{w}.xml</BlueprintID></iBlueprintLibrary-cAbsoluteBlueprintID></Blueprint>\n\t\t\t\t\t<Flipped d:type=\"bool\">0</Flipped>\n\t\t\t\t\t<Loaded d:type=\"bool\">1</Loaded>\n\t\t\t\t</cConsistTemplateEntry>\n");
+        let consist = |id: u32, name: &str| format!("\t\t<cConsistTemplate d:id=\"{id}\">\n\t\t\t<Name><Localisation-cUserLocalisedString><German d:type=\"cDeltaString\">{name}</German><Key d:type=\"cDeltaString\">k{id}</Key></Localisation-cUserLocalisedString></Name>\n\t\t\t<ConsistEntry>\n{}{}\t\t\t</ConsistEntry>\n\t\t\t<EngineType d:type=\"cDeltaString\">Electric</EngineType>\n\t\t\t<LocoName>L{id}</LocoName>\n\t\t</cConsistTemplate>\n", entry(id * 10, "loco"), entry(id * 10 + 1, "wagon"));
+        format!("<cRecordSet d:id=\"9\">\n\t<Record>\n{}{}\t</Record>\n</cRecordSet>\n", consist(1, "Eins"), consist(2, "Zwei"))
+    }
+
+    fn block(xml: &str, n: usize) -> &str {
+        let (s, e) = template_blocks(xml)[n];
+        &xml[s..e]
+    }
+
+    #[test]
+    fn rewriting_without_changes_keeps_the_file() {
+        let old = game_file();
+        let list = parse_saved(&old).unwrap();
+        assert_eq!(rewrite_saved(&old, &list, &mut Rng(1)).unwrap(), old);
+    }
+
+    #[test]
+    fn changes_leave_other_consists_alone() {
+        let old = game_file();
+        let mut list = parse_saved(&old).unwrap();
+        list[0].name = "Neu".into();
+        list[0].entries[1].flipped = true;
+        let new = rewrite_saved(&old, &list, &mut Rng(1)).unwrap();
+        assert_eq!(block(&new, 1), block(&old, 1));
+        let first = block(&new, 0);
+        assert!(first.contains("<LocoName>L1</LocoName>") && first.matches("<Loaded d:type=\"bool\">1</Loaded>").count() == 2);
+        assert_eq!(parse_saved(&new).unwrap(), list);
+
+        // another train: rebuilt, but the vehicles that stayed keep `Loaded`, new ones get none
+        let mut list = parse_saved(&old).unwrap();
+        let mut added = list[0].entries[1].clone();
+        added.loaded = None;
+        list[0].entries.push(added);
+        list.push(sample());
+        let new = rewrite_saved(&old, &list, &mut Rng(1)).unwrap();
+        assert_eq!(block(&new, 1), block(&old, 1));
+        assert_eq!(block(&new, 0).matches("<Loaded ").count(), 2);
+        let back = parse_saved(&new).unwrap();
+        assert_eq!((back.len(), back[0].entries.len(), back[0].entries[2].loaded), (3, 3, None));
+
+        let mut list = parse_saved(&old).unwrap();
+        list.remove(0);
+        let new = rewrite_saved(&old, &list, &mut Rng(1)).unwrap();
+        assert_eq!(template_blocks(&new).len(), 1);
+        assert_eq!(block(&new, 0), block(&old, 1));
+        assert!(rewrite_saved("<x/>", &list, &mut Rng(1)).is_none());
+    }
+
+    #[test]
+    fn an_unreadable_vehicle_is_never_mixed_up_or_dropped() {
+        // the second of three vehicles of "Eins" has no blueprint the program can read
+        let old = game_file();
+        let (s, e) = template_blocks(&old)[0];
+        let spans = entry_blocks(&old[s..e]);
+        let broken = "<cConsistTemplateEntry d:id=\"77\"><Flipped d:type=\"bool\">0</Flipped></cConsistTemplateEntry>";
+        let at = s + spans[1].0;
+        let old = format!("{}{broken}{}", &old[..at], &old[at..]);
+        let list = parse_saved(&old).unwrap();
+        assert_eq!(list[0].entries.len(), 2);
+        assert_eq!(rewrite_saved(&old, &list, &mut Rng(1)).unwrap(), old);
+        let mut edited = list.clone();
+        edited[0].entries[1].flipped = true;
+        assert!(rewrite_saved(&old, &edited, &mut Rng(1)).is_none());
+        // editing another consist is fine and leaves the broken one alone
+        let mut edited = list;
+        edited[1].entries[1].flipped = true;
+        let new = rewrite_saved(&old, &edited, &mut Rng(1)).unwrap();
+        assert_eq!(block(&new, 0), block(&old, 0));
+        assert_eq!(parse_saved(&new).unwrap(), edited);
+    }
+
+    #[test]
+    fn unknown_layout_is_refused() {
+        let old = game_file().replacen("</cConsistTemplate>\n", "</cConsistTemplate>\n<Extra/>\n", 1);
+        assert!(rewrite_saved(&old, &parse_saved(&old).unwrap(), &mut Rng(1)).is_none());
+        assert!(rewrite_saved("<cRecordSet><cConsistTemplate>", &[sample()], &mut Rng(1)).is_none());
+    }
+
+    fn names(xml: &str) -> Vec<String> {
+        saved_in(xml).unwrap().into_iter().map(|c| c.name).collect()
+    }
+
+    #[test]
+    fn saving_is_refused_when_the_file_is_not_what_was_loaded() {
+        let old = game_file();
+        let loaded = parse_saved(&old).unwrap();
+        let appended = append_saved(Some(&old), &sample(), &mut Rng(1)).unwrap();
+        assert!(next_text(Some(&appended), &loaded, &loaded, &mut Rng(1)).unwrap().is_none());
+        assert!(next_text(Some(&appended), &loaded, &[], &mut Rng(1)).unwrap().is_none());
+        assert!(next_text(None, &loaded, &loaded, &mut Rng(1)).unwrap().is_none());
+    }
+
+    #[test]
+    fn an_appended_consist_stays_with_the_unsaved_edits() {
+        let old = game_file();
+        let mut on_disk = parse_saved(&old).unwrap();
+        let mut edited = on_disk.clone();
+        edited[0].name = "Neu".into();
+        let appended = append_saved(Some(&old), &sample(), &mut Rng(1)).unwrap();
+        add_appended(parse_saved(&appended).unwrap(), &mut on_disk, &mut edited);
+        let new = next_text(Some(&appended), &on_disk, &edited, &mut Rng(1)).unwrap().unwrap();
+        assert_eq!(names(&new), ["Neu", "Zwei", sample().name.as_str()]);
+    }
+
+    #[test]
+    fn only_what_the_user_deleted_is_gone() {
+        let old = game_file();
+        let loaded = parse_saved(&old).unwrap();
+        let new = next_text(Some(&old), &loaded, &loaded[1..], &mut Rng(1)).unwrap().unwrap();
+        assert_eq!(names(&new), ["Zwei"]);
+        let empty = next_text(Some(&old), &loaded, &[], &mut Rng(1)).unwrap().unwrap();
+        assert!(names(&empty).is_empty());
+        let first = next_text(None, &[], &[sample()], &mut Rng(1)).unwrap().unwrap();
+        assert_eq!(names(&first), [sample().name]);
+    }
+
+    #[test]
+    fn unknown_content_is_not_an_empty_file() {
+        for empty in ["<cRecordSet><Record/></cRecordSet>", "<cRecordSet d:id=\"1\">\n\t<Record>\n\t</Record>\n</cRecordSet>"] {
+            assert!(names(empty).is_empty());
+            assert!(next_text(Some(empty), &[], &[sample()], &mut Rng(1)).unwrap().is_some());
+        }
+        let unknown = "<cRecordSet><Record><cSomethingElse d:id=\"1\"/></Record></cRecordSet>";
+        assert!(saved_in(unknown).is_none());
+        assert!(next_text(Some(unknown), &[], &[sample()], &mut Rng(1)).is_err());
+        assert!(rewrite_saved(unknown, &[sample()], &mut Rng(1)).is_none());
     }
 }
