@@ -272,9 +272,10 @@ fn covered_row(ui: &mut egui::Ui, text: RichText) -> egui::Response {
 }
 
 /// Search, all/none, count and the provider rows with their products (`cached`: vehicles in the cache per lower-case
-/// provider). Entries covered by `locked` (lower case) show ticked and cannot be changed. The rows scroll within
+/// provider). Entries covered by `locked` (lower case) show ticked and cannot be changed, providers in `own` (lower
+/// case) are marked as the route's. The rows scroll within
 /// `max_height`; `f32::INFINITY` lets them fill the remaining height (in a dialog).
-pub(crate) fn checklist(ui: &mut egui::Ui, id: &str, list: &[ProviderEntry], c: &mut Checklist, cached: &HashMap<String, usize>, locked: &BTreeSet<String>, max_height: f32) {
+pub(crate) fn checklist(ui: &mut egui::Ui, id: &str, list: &[ProviderEntry], c: &mut Checklist, cached: &HashMap<String, usize>, locked: &BTreeSet<String>, own: &BTreeSet<String>, max_height: f32) {
     let q = c.search.to_lowercase();
     let shown: Vec<&ProviderEntry> = list.iter().filter(|p| q.is_empty() || p.provider.to_lowercase().contains(&q) || p.products.iter().any(|(x, _)| x.to_lowercase().contains(&q))).collect();
     ui.horizontal_wrapped(|ui| {
@@ -313,6 +314,9 @@ pub(crate) fn checklist(ui: &mut egui::Ui, id: &str, list: &[ProviderEntry], c: 
                             c.ticks.remove(&pk);
                         }
                     }
+                }
+                if own.contains(&pk) {
+                    ui.label(RichText::new(tr("auf dieser Strecke")).color(MUTED).size(11.5));
                 }
                 let mut info = tf("{} Dateien", &[&p.files()]);
                 if let Some(n) = cached.get(&pk) {
@@ -565,7 +569,7 @@ impl App {
             }
             // the buttons below and the links of the panel around it stay visible
             let height = room_below(ui, 120.0);
-            checklist(ui, "vehicle_providers", &list, &mut s.check, &cached, &BTreeSet::new(), height);
+            checklist(ui, "vehicle_providers", &list, &mut s.check, &cached, &BTreeSet::new(), &BTreeSet::new(), height);
             let selection = s.check.selection();
             let mut start = None;
             ui.horizontal_wrapped(|ui| {
@@ -663,7 +667,7 @@ impl App {
                             Some(list) => {
                                 let cached = self.cached_counts();
                                 let mut s = self.vstore.borrow_mut();
-                                checklist(ui, "template_providers", &list, &mut s.template, &cached, &BTreeSet::new(), f32::INFINITY);
+                                checklist(ui, "template_providers", &list, &mut s.template, &cached, &BTreeSet::new(), &BTreeSet::new(), f32::INFINITY);
                                 prefs.template = s.template.selection();
                             }
                             None => {

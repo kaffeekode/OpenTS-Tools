@@ -741,6 +741,10 @@ impl App {
                     }
                 }
                 Job::Preloads(list) => {
+                    // searched anew: files may have changed
+                    if !self.cons.folders.is_empty() {
+                        self.installed_sets_changed();
+                    }
                     self.status = i18n::tf("{} PreLoad-Ordner gefunden.", &[&list.len()]);
                     self.cons.folders = list;
                     self.cons.scanning = false;
@@ -964,6 +968,12 @@ impl App {
             let result = AssetIndex::scan(&assets).map(Arc::new).map_err(|e| e.to_string());
             let _ = tx.send(Job::Index(result, started.elapsed().as_secs_f32()));
         });
+    }
+
+    /// After consist files were written or deleted: reads the folder and the installed train sets again.
+    fn consists_changed(&mut self) {
+        self.installed_sets_changed();
+        self.load_consists();
     }
 
     /// Reads the selected PreLoad folder; builds the index first if needed (continues when it is ready).

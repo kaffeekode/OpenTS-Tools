@@ -29,7 +29,8 @@
 - After changing the scenario start or a train's start, AI trains ran at the wrong times. They now keep their clock times unless you shift them along; a change that does not fit is refused. If you have saved a scenario like this before, please check it
 
 ### New
-- Train sets under Rolling stock: save your own vehicle sequences with a name, build them from a consist or from scratch, and assign routes (using them in scenarios comes later)
+- Train sets under Rolling stock: save your own vehicle sequences with a name and assign routes; all installed consists are listed there by themselves, editing one makes your own copy (using them in scenarios comes later)
+- The first choice of providers now lets you pick single packages of a provider
 
 ## 2026.12.25
 

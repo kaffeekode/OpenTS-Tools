@@ -76,8 +76,8 @@ pub(crate) struct Library {
     /// Candidates of the same class for the search.
     matching: usize,
     rows_key: Option<RowsKey>,
-    /// Providers ticked in the first-run choice (lower case); `None` until it starts with the route's own.
-    first_ticks: Option<BTreeSet<String>>,
+    /// Providers and packages ticked in the first-run choice; `None` until it starts with the route's own.
+    first_ticks: Option<Checklist>,
     /// Providers added for this scenario only (setting "Vorlage verwenden" or "Nichts vorauswählen"), and whether
     /// their checklist is shown in place of the list.
     pub extra: Checklist,
@@ -478,13 +478,16 @@ impl App {
         act
     }
 
-    /// First use: no provider chosen yet (or, with a `mode` other than "all", none offered for this scenario). Every
-    /// provider with vehicle folders, the route's own (those of the rolling stock it uses) first and, except with
-    /// "Nichts vorauswählen", ticked; "Anbieter laden" stays visible under the scrolling list. With a `mode` other than
-    /// "all" the picks count for this scenario only and only those not read yet are loaded.
+    /// First use: no provider chosen yet (or, with a `mode` other than "all", none offered for this scenario). The same
+    /// checklist with packages as everywhere else; on a route its providers come first and, except with "Nichts
+    /// vorauswählen", are ticked. "Anbieter laden" stays visible under the scrolling list. With a `mode` other than "all"
+    /// the picks count for this scenario only and only those not read yet are loaded.
     fn first_run(&self, ui: &mut egui::Ui, st: &mut ScenUi, mode: ProviderMode) {
         ui.spacing_mut().item_spacing.y = 6.0;
-        ui.add(egui::Label::new(tr("Wähle die Anbieter, aus denen Ersatz kommen soll. Empfohlen: die Anbieter dieser Strecke.")).wrap());
+        // consists and train sets belong to no route
+        let on_route = self.tab != Tab::Consists;
+        let intro = if on_route { tr("Wähle die Anbieter, aus denen Ersatz kommen soll. Empfohlen: die Anbieter dieser Strecke.") } else { tr("Wähle die Anbieter, deren Fahrzeuge du nutzen willst") };
+        ui.add(egui::Label::new(intro).wrap());
         let Some(entries) = self.provider_entries() else {
             ui.horizontal(|ui| {
                 ui.add(egui::Spinner::new().size(16.0));
@@ -492,45 +495,37 @@ impl App {
             });
             return;
         };
-        // the route's providers come first; without a route (consist editor) none is preferred
-        if self.derived.is_none() && self.checking {
+        // the route's providers come first
+        if on_route && self.derived.is_none() && self.checking {
             ui.horizontal(|ui| {
                 ui.add(egui::Spinner::new().size(16.0));
                 ui.label(RichText::new(tr("Prüfung läuft")).color(MUTED));
             });
             return;
         }
-        let own: BTreeSet<String> = self.derived.iter().flat_map(|d| d.stock.iter()).filter_map(|p| p.split(['\\', '/']).next()).map(str::to_lowercase).filter(|p| entries.iter().any(|e| e.provider.to_lowercase() == *p)).collect();
-        if own.is_empty() {
+        let stock = self.derived.iter().filter(|_| on_route).flat_map(|d| d.stock.iter());
+        let own: BTreeSet<String> = stock.filter_map(|p| p.split(['\\', '/']).next()).map(str::to_lowercase).filter(|p| entries.iter().any(|e| e.provider.to_lowercase() == *p)).collect();
+        if on_route && own.is_empty() {
             ui.label(RichText::new(tr("Für diese Strecke ist kein Anbieter mit Fahrzeugen installiert.")).color(MUTED));
         }
-        let lib = &mut st.ed.ws.lib;
-        let ticks = lib.first_ticks.get_or_insert_with(|| if mode == ProviderMode::Empty { BTreeSet::new() } else { own.clone() });
-        let mut list: Vec<&ts_core::vehicle_cache::ProviderEntry> = entries.iter().collect();
+        let mut list = entries.to_vec();
         list.sort_by_cached_key(|e| (!own.contains(&e.provider.to_lowercase()), e.provider.to_lowercase()));
-        egui::ScrollArea::vertical().id_salt("ws_first_run").max_height(room_below(ui, 130.0)).auto_shrink([false, true]).show(ui, |ui| {
-            for e in list {
-                let k = e.provider.to_lowercase();
-                let mut on = ticks.contains(&k);
-                ui.horizontal(|ui| {
-                    if ui.checkbox(&mut on, &e.provider).changed() {
-                        if on {
-                            ticks.insert(k.clone());
-                        } else {
-                            ticks.remove(&k);
-                        }
-                    }
-                    if own.contains(&k) {
-                        ui.label(RichText::new(tr("auf dieser Strecke")).color(MUTED).size(12.5));
-                    }
-                    ui.label(RichText::new(tf("{} Dateien", &[&e.files()])).color(MUTED).size(12.5));
-                });
+        let cached = self.cached_counts();
+        let lib = &mut st.ed.ws.lib;
+        let ticks = lib.first_ticks.get_or_insert_with(|| {
+            let mut c = Checklist::default();
+            if mode != ProviderMode::Empty {
+                c.add(&list.iter().filter(|e| own.contains(&e.provider.to_lowercase())).map(|e| e.provider.clone()).collect::<Vec<_>>());
             }
+            c
         });
-        let picked: Vec<String> = entries.iter().filter(|e| ticks.contains(&e.provider.to_lowercase())).map(|e| e.provider.clone()).collect();
+        let height = room_below(ui, 130.0);
+        checklist(ui, "ws_first_run", &list, ticks, &cached, &BTreeSet::new(), &own, height);
+        let picked = ticks.selection();
+        let providers = picked.iter().map(|p| p.split('\\').next().unwrap_or(p).to_lowercase()).collect::<BTreeSet<_>>().len();
         let running = self.vehicle_scan_progress().is_some();
         ui.add_space(GAP);
-        let b = egui::Button::new(RichText::new(tf("Anbieter laden ({})", &[&picked.len()])).color(egui::Color32::WHITE).strong()).fill(PRIMARY).min_size(vec2(0.0, 32.0));
+        let b = egui::Button::new(RichText::new(tf("Anbieter laden ({})", &[&providers])).color(egui::Color32::WHITE).strong()).fill(PRIMARY).min_size(vec2(0.0, 32.0));
         let hover = if mode == ProviderMode::All { tr("Liest die Fahrzeuge dieser Anbieter im Hintergrund ein und merkt sie sich in vehicle_cache.txt neben dem Programm.") } else { tr("Bietet diese Anbieter für dieses Szenario an; noch nicht eingelesene werden im Hintergrund eingelesen und in vehicle_cache.txt neben dem Programm gemerkt.") };
         if ui.add_enabled(!picked.is_empty() && !running, b).on_hover_text(hover).clicked() {
             if mode == ProviderMode::All {
@@ -564,7 +559,7 @@ impl App {
         };
         let locked: BTreeSet<String> = effective_providers(mode, template, &[]).unwrap_or_default().iter().map(|x| x.to_lowercase()).collect();
         let height = room_below(ui, 100.0);
-        checklist(ui, "ws_extra_providers", &list, &mut lib.extra, &self.cached_counts(), &locked, height);
+        checklist(ui, "ws_extra_providers", &list, &mut lib.extra, &self.cached_counts(), &locked, &BTreeSet::new(), height);
         if quiet(ui, &tr("Schließen")).clicked() {
             lib.extra_open = false;
         }

@@ -69,6 +69,7 @@ pub mod update;
 pub mod multi_replace;
 pub mod trackmap;
 pub mod train_sets;
+pub mod installed_sets;
 
 use std::path::{Path, PathBuf};
 

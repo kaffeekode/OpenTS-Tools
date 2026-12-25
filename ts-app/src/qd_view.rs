@@ -211,7 +211,7 @@ impl App {
                         Ok(p) => tf("Angelegt: {}", &[&p.display()]),
                         Err(e) => tf("Consist nicht gebaut: {}", &[&e]),
                     });
-                    self.load_consists();
+                    self.consists_changed();
                 }
                 ui.add(egui::TextEdit::singleline(&mut st.frag_name).hint_text(tr("z. B. Scotsman Fragment")).desired_width(180.0));
                 if ui.button(tr("QD-Fragment bauen")).clicked() {
@@ -220,7 +220,7 @@ impl App {
                         Ok(p) => tf("Angelegt: {}", &[&p.display()]),
                         Err(e) => tf("Fragment nicht gebaut: {}", &[&e]),
                     });
-                    self.load_consists();
+                    self.consists_changed();
                 }
             });
         });
@@ -265,7 +265,7 @@ impl App {
                             Err(e) => format!("{}: {e}", c.path.display()),
                         });
                     }
-                    self.load_consists();
+                    self.consists_changed();
                 }
             });
             if ui.button(tr("QD-Liste (CSV + xlsx) schreiben")).on_hover_text(tr("List QD consists: Tabelle aller QD-Dateien des Ordners (Spalten eigene Wahl, ungeprüft); Ausgabe im Temp-Ordner ts-tools-qd")).clicked() {
@@ -334,7 +334,7 @@ impl App {
                             }
                             Err(e) => st.log.push(e.to_string()),
                         }
-                        self.load_consists();
+                        self.consists_changed();
                     }
                     if ui.button(tr("Abbrechen")).clicked() {
                         st.arm = 0;
@@ -357,7 +357,7 @@ impl App {
                                     None => tf("{}: gefahrene Lok gesetzt", &[&r.file.display()]),
                                 });
                             }
-                            self.load_consists();
+                            self.consists_changed();
                         }
                     }
                     if ui.button(tr("Abbrechen")).clicked() {
@@ -374,7 +374,7 @@ impl App {
                         Ok(p) => tf("Angelegt: {}", &[&p.display()]),
                         Err(e) => e.to_string(),
                     });
-                    self.load_consists();
+                    self.consists_changed();
                 }
             });
         });

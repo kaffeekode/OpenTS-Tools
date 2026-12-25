@@ -6,6 +6,7 @@
 
 use std::fs;
 use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicUsize, Ordering};
 
 use rayon::prelude::*;
 use walkdir::WalkDir;
@@ -249,6 +250,24 @@ pub fn save_consist(path: &Path, serz: &Path, work: &Path, name: &str, vehicles:
     crate::editor::save_document(path, &new, serz, work)
 }
 
+/// The consist or fragment in the bytes of a file (loose or from an archive): the built-in reader, `serz64` only for
+/// what that one cannot read. `None` = it could not be converted, `Some(None)` = it is neither.
+pub(crate) fn consist_from_bytes(bytes: &[u8], serz: &Path, work: &Path) -> Option<Option<Consist>> {
+    if !bytes.starts_with(b"SERZ") {
+        return Some(parse_consist(&String::from_utf8_lossy(bytes)));
+    }
+    if let Ok(xml) = crate::serz_read::to_xml(bytes) {
+        return Some(parse_consist(&xml));
+    }
+    static COUNTER: AtomicUsize = AtomicUsize::new(0);
+    let dir = work.join(format!("consist-{}-{}", std::process::id(), COUNTER.fetch_add(1, Ordering::Relaxed)));
+    fs::create_dir_all(&dir).ok()?;
+    let file = dir.join("consist.bin");
+    let xml = fs::write(&file, bytes).ok().and_then(|_| crate::editor::open_document(&file, serz, &dir).ok());
+    let _ = fs::remove_dir_all(&dir);
+    Some(parse_consist(&xml?))
+}
+
 /// One consist file found on disk.
 #[derive(Debug, Clone)]
 pub struct ConsistFile {
@@ -270,7 +289,7 @@ pub fn find_preload_folders(assets: &Path) -> Vec<PathBuf> {
     out
 }
 
-/// Reads and checks every `.bin` consist/fragment directly in `folder` (converted with `serz`, cached).
+/// Reads and checks every `.bin` consist/fragment directly in `folder` (see [`consist_from_bytes`]).
 pub fn check_consists_in(
     folder: &Path,
     serz: &Path,
@@ -286,17 +305,7 @@ pub fn check_consists_in(
     let mut out: Vec<ConsistFile> = files
         .par_iter()
         .filter_map(|p| {
-            let meta = fs::metadata(p).ok()?;
-            let mtime = meta
-                .modified()
-                .ok()?
-                .duration_since(std::time::UNIX_EPOCH)
-                .ok()?
-                .as_nanos();
-            let key = format!("loose|{}|{}|{mtime}", p.display(), meta.len());
-            let xml_path = crate::content::convert(serz, p, &key, cache).ok()?;
-            let xml = String::from_utf8_lossy(&fs::read(xml_path).ok()?).into_owned();
-            let consist = parse_consist(&xml)?;
+            let consist = consist_from_bytes(&fs::read(p).ok()?, serz, cache)??;
             let missing = consist.missing(index);
             Some(ConsistFile { path: p.clone(), consist, missing })
         })

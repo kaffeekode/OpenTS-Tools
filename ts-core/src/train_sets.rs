@@ -422,36 +422,51 @@ pub fn expand_fragments(
     vehicles: &[Vehicle],
     read: &dyn Fn(&BlueprintRef) -> Option<Vec<Vehicle>>,
 ) -> Result<Vec<Vehicle>, BlueprintRef> {
+    let mut failed = None;
+    let out = expand(vehicles, read, &mut failed);
+    failed.map_or(Ok(out), Err)
+}
+
+/// Like [`expand_fragments`], but a fragment that cannot be resolved stays in the list as it is.
+pub fn expand_lenient(vehicles: &[Vehicle], read: &dyn Fn(&BlueprintRef) -> Option<Vec<Vehicle>>) -> Vec<Vehicle> {
+    expand(vehicles, read, &mut None)
+}
+
+/// The vehicles with fragments resolved; `failed` gets the first one that could not be.
+fn expand(vehicles: &[Vehicle], read: &dyn Fn(&BlueprintRef) -> Option<Vec<Vehicle>>, failed: &mut Option<BlueprintRef>) -> Vec<Vehicle> {
     fn walk(
         v: &Vehicle,
         read: &dyn Fn(&BlueprintRef) -> Option<Vec<Vehicle>>,
         open: &mut Vec<String>,
         out: &mut Vec<Vehicle>,
-    ) -> Result<(), BlueprintRef> {
+        failed: &mut Option<BlueprintRef>,
+    ) {
         if !is_fragment(&v.blueprint) {
             out.push(v.clone());
-            return Ok(());
+            return;
         }
         let key = search_form(&v.blueprint.path());
-        let inner = read(&v.blueprint).filter(|i| !i.is_empty() && !open.contains(&key));
-        let inner = inner.ok_or_else(|| v.blueprint.clone())?;
+        let Some(inner) = read(&v.blueprint).filter(|i| !i.is_empty() && !open.contains(&key)) else {
+            failed.get_or_insert_with(|| v.blueprint.clone());
+            out.push(v.clone());
+            return;
+        };
         let start = out.len();
         open.push(key);
         for i in &inner {
-            walk(i, read, open, out)?;
+            walk(i, read, open, out, failed);
         }
         open.pop();
         if v.flipped {
             out[start..].reverse();
             out[start..].iter_mut().for_each(|x| x.flipped = !x.flipped);
         }
-        Ok(())
     }
     let (mut out, mut open) = (Vec::new(), Vec::new());
     for v in vehicles {
-        walk(v, read, &mut open, &mut out)?;
+        walk(v, read, &mut open, &mut out, failed);
     }
-    Ok(out)
+    out
 }
 
 fn clean_name(name: &str) -> Result<String, EditError> {

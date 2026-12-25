@@ -152,7 +152,7 @@ impl App {
                 Ok(()) => tf("{} gelöscht.", &[&ed.path.display()]),
                 Err(e) => tf("Löschen fehlgeschlagen: {}", &[&e]),
             };
-            self.load_consists();
+            self.consists_changed();
         } else if save {
             self.save_consist_edit(&mut ed);
             self.cons.edit = Some(ed);
@@ -175,7 +175,7 @@ impl App {
                 ed.saved = (ed.name.clone(), ed.vehicles.clone());
                 ed.undo.clear();
                 ed.leaving = false;
-                self.load_consists();
+                self.consists_changed();
                 true
             }
             Err(e) => {

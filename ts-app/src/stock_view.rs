@@ -20,7 +20,6 @@ impl App {
         }
         let mut load_folder: Option<PathBuf> = None;
         let mut start_edit: Option<usize> = None;
-        let mut take_over: Option<usize> = None;
         let mut show_sets = false;
         let mut rescan = !self.cons.scanned;
         self.cons.scanned = true;
@@ -39,7 +38,7 @@ impl App {
                             rescan = true;
                         }
                         // while the list is still empty, its own spinner is shown there
-                        if self.cons.scanning && !self.cons.folders.is_empty() {
+                        if self.cons.scanning && !self.cons.folders.is_empty() && self.cons.selected.is_some() {
                             ui.spinner();
                         }
                     });
@@ -65,7 +64,10 @@ impl App {
                         ui.add_space(20.0);
                         ui.vertical_centered(|ui| {
                             if self.cons.scanning || rescan {
-                                ui.spinner();
+                                // the sets page has the one spinner
+                                if self.cons.selected.is_some() {
+                                    ui.spinner();
+                                }
                                 ui.label(RichText::new(i18n::tr("Ordner werden gesucht …")).color(MUTED));
                             } else {
                                 ui.label(RichText::new(i18n::tr("Keine Ordner gefunden")).color(MUTED));
@@ -159,14 +161,9 @@ impl App {
                                     .size(12.5),
                                 );
                             }
-                            ui.horizontal(|ui| {
-                                if ui.small_button(i18n::tr("Bearbeiten")).clicked() {
-                                    start_edit = Some(idx);
-                                }
-                                if ui.small_button(i18n::tr("Als Verband übernehmen")).clicked() {
-                                    take_over = Some(idx);
-                                }
-                            });
+                            if ui.small_button(i18n::tr("Bearbeiten")).clicked() {
+                                start_edit = Some(idx);
+                            }
                             ui.collapsing(i18n::tr("Fahrzeuge anzeigen"), |ui| {
                                 for v in &c.consist.vehicles {
                                     let path = v.blueprint.path();
@@ -195,12 +192,6 @@ impl App {
         if let Some(i) = start_edit {
             let c = &self.cons.files[i];
             self.cons.edit = Some(ConsistEdit::new(c.path.clone(), c.consist.name.clone(), c.consist.vehicles.clone()));
-        }
-        if let Some(i) = take_over {
-            let c = &self.cons.files[i];
-            let name = if c.consist.name.is_empty() { c.path.file_stem().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default() } else { c.consist.name.clone() };
-            let vehicles = c.consist.vehicles.clone();
-            self.take_over_train_set(&name, &vehicles);
         }
         if show_sets {
             self.cons.selected = None;
