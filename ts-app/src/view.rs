@@ -190,7 +190,7 @@ impl App {
     fn settings_page(&mut self, ui: &mut egui::Ui) {
         egui::CentralPanel::default().frame(Self::page_frame()).show(ui, |ui| {
             egui::ScrollArea::vertical().auto_shrink([false, false]).show(ui, |ui| {
-                ui.set_max_width(760.0);
+                ui.set_max_width(ui.available_width().min(760.0));
                 ui.label(RichText::new(i18n::tr("Einstellungen")).size(26.0).strong());
                 ui.add_space(10.0);
                 let rw = PathBuf::from(self.railworks.trim());
@@ -219,7 +219,7 @@ impl App {
                 ui.add_space(12.0);
                 theme::titled_card(ui, &i18n::tr("Ausgabeordner"), &i18n::tr("Hier landen CSV-Berichte, Pakete und entpackte Dateien."), |ui| {
                     ui.horizontal(|ui| {
-                        ui.add(egui::TextEdit::singleline(&mut self.out_dir).desired_width(ui.available_width() - 120.0).margin(Margin::symmetric(10, 8)));
+                        ui.add(egui::TextEdit::singleline(&mut self.out_dir).desired_width(ui.available_width() - 160.0).margin(Margin::symmetric(10, 8)));
                         crate::pick::folder(ui, &mut self.out_dir);
                         let out = PathBuf::from(self.out_dir.trim());
                         theme::folder_button(ui, (!self.out_dir.trim().is_empty()).then_some(out.as_path()), &i18n::tr("Ausgabeordner öffnen"));
@@ -252,6 +252,17 @@ impl App {
                                 ui.selectable_value(&mut self.language, lang.to_string(), lang);
                             }
                         });
+                });
+                ui.add_space(12.0);
+                theme::titled_card(ui, &i18n::tr("Anzeigegröße"), &i18n::tr("Vergrößert Schrift und Bedienelemente. Geht auch mit Strg + und Strg -, Strg 0 setzt zurück."), |ui| {
+                    ui.horizontal(|ui| {
+                        for percent in [100, 115, 130, 150] {
+                            let scale = percent as f32 / 100.0;
+                            if ui.selectable_label((ui.ctx().zoom_factor() - scale).abs() < 0.01, format!("{percent} %")).clicked() {
+                                ui.ctx().set_zoom_factor(scale);
+                            }
+                        }
+                    });
                 });
                 ui.add_space(12.0);
                 theme::titled_card(ui, &i18n::tr("Fahrzeugkacheln"), &i18n::tr("Ohne Bilder sind die Kacheln kleiner und es passen mehr Fahrzeuge nebeneinander."), |ui| {

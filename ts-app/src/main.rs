@@ -109,6 +109,7 @@ fn main() -> eframe::Result<()> {
         Box::new(|cc| {
             apply_theme(&cc.egui_ctx);
             let mut app = App::new();
+            cc.egui_ctx.set_zoom_factor(app.ui_scale);
             // a file given on the command line ("Open with", double click) opens in the editor
             if let Some(path) = std::env::args_os().nth(1).map(PathBuf::from).filter(|p| p.is_file()) {
                 app.tab = Tab::Editor;
@@ -323,6 +324,8 @@ struct App {
     thumbs: vehicle_pictures::Pictures,
     /// Whether the tiles show pictures (setting, `view_settings.txt`).
     tile_pictures: bool,
+    /// Zoom factor of the interface as last saved.
+    ui_scale: f32,
     /// Which vehicle was swapped to which how often (file next to the program); and a counter of its changes.
     swap_history: ts_core::vehicle_cache::SwapHistory,
     swap_history_gen: u64,
@@ -414,6 +417,7 @@ impl App {
             pictures: Default::default(),
             thumbs: vehicle_pictures::Pictures::thumbnails(),
             tile_pictures: vehicle_pictures::tile_pictures_setting(),
+            ui_scale: vehicle_pictures::ui_scale_setting(),
             swap_history: ts_core::vehicle_cache::SwapHistory::load(&vehicle_store::history_path()),
             swap_history_gen: 0,
             routes_strip_open: false,
@@ -767,6 +771,13 @@ impl eframe::App for App {
         i18n::set_language(&self.language);
         let ctx = root.ctx().clone();
         self.drain_jobs();
+        // changed in the settings or with Ctrl +/-: remember it
+        if (ctx.zoom_factor() - self.ui_scale).abs() > 0.001 {
+            self.ui_scale = ctx.zoom_factor();
+            if let Err(e) = vehicle_pictures::save_ui_scale_setting(self.ui_scale) {
+                self.status = e.to_string();
+            }
+        }
         self.poll_vehicle_scan(&ctx);
         self.poll_route_extra(&ctx);
         self.poll_route_edit(&ctx);

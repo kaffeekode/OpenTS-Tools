@@ -72,7 +72,7 @@ impl App {
             theme::folder_button(ui, Some(&route_dir), &tr("Streckenordner öffnen"));
         });
         let mut refresh = false;
-        ui.horizontal(|ui| {
+        ui.horizontal_wrapped(|ui| {
             ui.label(RichText::new(&folder).monospace().size(12.0).color(MUTED));
             ui.add_space(6.0);
             if self.checking || self.index_building {

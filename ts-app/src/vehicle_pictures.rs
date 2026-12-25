@@ -128,11 +128,37 @@ fn settings_path() -> PathBuf {
 
 /// Pictures in the vehicle tiles: on unless switched off.
 pub(crate) fn tile_pictures_setting() -> bool {
-    !std::fs::read_to_string(settings_path()).is_ok_and(|t| t.lines().any(|l| l.trim() == "tile_pictures=0"))
+    setting("tile_pictures").as_deref() != Some("0")
 }
 
 pub(crate) fn save_tile_pictures_setting(on: bool) -> std::io::Result<()> {
-    std::fs::write(settings_path(), format!("tile_pictures={}\n", u8::from(on)))
+    save_setting("tile_pictures", &u8::from(on).to_string())
+}
+
+/// Size of the whole interface (egui zoom factor): 1.0 unless chosen otherwise.
+pub(crate) fn ui_scale_setting() -> f32 {
+    setting("ui_scale").and_then(|v| v.parse::<f32>().ok()).filter(|v| v.is_finite()).map_or(1.0, |v| v.clamp(0.5, 3.0))
+}
+
+pub(crate) fn save_ui_scale_setting(scale: f32) -> std::io::Result<()> {
+    save_setting("ui_scale", &format!("{scale:.2}"))
+}
+
+fn setting(key: &str) -> Option<String> {
+    let text = std::fs::read_to_string(settings_path()).ok()?;
+    text.lines().find_map(|l| l.trim().strip_prefix(key)?.strip_prefix('=').map(str::to_string))
+}
+
+/// Replaces one `key=value` line and keeps the others.
+fn save_setting(key: &str, value: &str) -> std::io::Result<()> {
+    let old = std::fs::read_to_string(settings_path()).unwrap_or_default();
+    std::fs::write(settings_path(), with_setting(&old, key, value))
+}
+
+fn with_setting(old: &str, key: &str, value: &str) -> String {
+    let mut out: String = old.lines().filter(|l| l.split_once('=').is_none_or(|(k, _)| k.trim() != key)).map(|l| format!("{l}\n")).collect();
+    out.push_str(&format!("{key}={value}\n"));
+    out
 }
 
 /// `size` scaled down (never up) to fit into `max`, keeping its shape.
@@ -143,6 +169,11 @@ pub(crate) fn fit(size: egui::Vec2, max: egui::Vec2) -> egui::Vec2 {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn one_setting_keeps_the_others() {
+        assert_eq!(with_setting("tile_pictures=0\nui_scale=1.00\n", "ui_scale", "1.30"), "tile_pictures=0\nui_scale=1.30\n");
+    }
 
     #[test]
     fn large_pictures_are_shrunk_by_averaging() {

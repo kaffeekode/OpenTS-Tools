@@ -9,18 +9,20 @@ pub const CARD: Color32 = Color32::from_rgb(27, 31, 41);
 pub const CARD_HOVER: Color32 = Color32::from_rgb(33, 38, 50);
 pub const BORDER: Color32 = Color32::from_rgb(42, 48, 62);
 pub const TEXT: Color32 = Color32::from_rgb(228, 232, 240);
-pub const MUTED: Color32 = Color32::from_rgb(137, 146, 165);
+pub const MUTED: Color32 = Color32::from_rgb(146, 155, 174);
 pub const ACCENT: Color32 = Color32::from_rgb(96, 142, 255);
 pub const ACCENT_SOFT: Color32 = Color32::from_rgb(34, 46, 80);
 pub const OK: Color32 = Color32::from_rgb(76, 198, 130);
 pub const WARN: Color32 = Color32::from_rgb(240, 186, 82);
 pub const BAD: Color32 = Color32::from_rgb(243, 100, 100);
-/// Selected table row (TEXT on it 11.9:1, MUTED 4.67:1).
+/// Selected table row (TEXT on it 11.9:1, MUTED 5.2:1).
 pub const SEL: Color32 = Color32::from_rgb(30, 40, 66);
 /// 1 px dividers between rows, columns and panes.
 pub const HAIRLINE: Color32 = Color32::from_rgb(36, 41, 54);
 
 pub fn apply(ctx: &egui::Context) {
+    // The app has one dark design; without this, Windows in light mode selects egui's light default style.
+    ctx.set_theme(egui::Theme::Dark);
     let mut v = egui::Visuals::dark();
     v.panel_fill = PANEL;
     v.window_fill = CARD;
@@ -86,13 +88,16 @@ pub fn titled_card<R>(ui: &mut egui::Ui, title: &str, hint: &str, add: impl FnOn
     })
 }
 
+/// How strongly a chip or tab badge is filled with its own text colour (more costs contrast).
+const CHIP_TINT: f32 = 0.09;
+
 /// A small rounded label such as a status badge.
 pub fn chip(ui: &mut egui::Ui, text: impl Into<String>, color: Color32) -> egui::Response {
     let text: String = text.into();
     let galley = ui.painter().layout_no_wrap(text, FontId::proportional(12.5), color);
     let size = galley.size() + Vec2::new(18.0, 8.0);
     let (rect, resp) = ui.allocate_exact_size(size, Sense::hover());
-    ui.painter().rect_filled(rect, CornerRadius::same(10), color.gamma_multiply(0.16));
+    ui.painter().rect_filled(rect, CornerRadius::same(10), color.gamma_multiply(CHIP_TINT));
     ui.painter().rect_stroke(rect, CornerRadius::same(10), Stroke::new(1.0, color.gamma_multiply(0.45)), StrokeKind::Inside);
     ui.painter().galley(rect.center() - galley.size() / 2.0, galley, color);
     resp
@@ -174,7 +179,9 @@ pub fn tab_pill(ui: &mut egui::Ui, label: &str, badge: Option<(String, Color32)>
             egui::pos2(rect.left() + 7.0 + galley.size().x + 6.0, rect.center().y - 9.0),
             Vec2::new(g.size().x + 12.0, 18.0),
         );
-        ui.painter().rect_filled(b, CornerRadius::same(9), c.gamma_multiply(0.22));
+        // on a dark base, so that the number stays readable on a hovered or selected pill
+        ui.painter().rect_filled(b, CornerRadius::same(9), BG);
+        ui.painter().rect_filled(b, CornerRadius::same(9), c.gamma_multiply(CHIP_TINT));
         ui.painter().galley(b.center() - g.size() / 2.0, g, c);
     }
     resp.clicked()
@@ -518,5 +525,45 @@ mod tests {
         assert_eq!(joined(&fit_path("P", "Q", "a/b.xml", 50)), "P\\Q\\a\\b");
         assert_eq!(joined(&fit_path("P", "Q", "b.xml", 50)), "P\\Q\\b");
         assert!(fit_path(p, q, id, 30).iter().map(|(t, _)| t.chars().count()).sum::<usize>() <= 30);
+    }
+
+    /// Windows in light mode must not switch the app to egui's default light style.
+    #[test]
+    fn text_colours_have_enough_contrast() {
+        let luminance = |c: Color32| {
+            let part = |v: u8| {
+                let v = f32::from(v) / 255.0;
+                if v <= 0.04045 { v / 12.92 } else { ((v + 0.055) / 1.055).powf(2.4) }
+            };
+            0.2126 * part(c.r()) + 0.7152 * part(c.g()) + 0.0722 * part(c.b())
+        };
+        for fg in [TEXT, MUTED, ACCENT, OK, WARN, BAD] {
+            for bg in [BG, SIDEBAR, PANEL, CARD, CARD_HOVER, SEL] {
+                let ratio = (luminance(fg) + 0.05) / (luminance(bg) + 0.05);
+                assert!(ratio >= 4.5, "{fg:?} on {bg:?}: {ratio:.2}");
+            }
+        }
+        assert!((luminance(MUTED) + 0.05) / (luminance(ACCENT_SOFT) + 0.05) >= 4.5);
+        // chips (on the darkest and lightest surface they sit on) and tab badges (on BG)
+        for fg in [MUTED, ACCENT, OK, WARN, BAD] {
+            for base in [BG, CARD] {
+                let tint = fg.gamma_multiply(CHIP_TINT);
+                let bg = base.blend(tint);
+                let ratio = (luminance(fg) + 0.05) / (luminance(bg) + 0.05);
+                assert!(ratio >= 4.5, "chip {fg:?} on {base:?}: {ratio:.2}");
+            }
+        }
+    }
+
+    #[test]
+    fn stays_dark_when_windows_is_light() {
+        let ctx = egui::Context::default();
+        apply(&ctx);
+        let input = egui::RawInput { system_theme: Some(egui::Theme::Light), ..Default::default() };
+        let _ = ctx.run_ui(input, |_| {});
+        let style = ctx.global_style();
+        assert!(style.visuals.dark_mode);
+        assert_eq!(style.visuals.extreme_bg_color, BG);
+        assert_eq!(style.text_styles[&egui::TextStyle::Body].size, 14.5);
     }
 }
