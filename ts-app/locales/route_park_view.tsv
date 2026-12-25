@@ -9,16 +9,9 @@ Ungültiger Ordnername.	Invalid folder name.	Nom de dossier non valide.	Nome di 
 {} nicht verschoben, erste: {}. {}	Not moved: {}, first: {}. {}	Non déplacés : {}, premier : {}. {}	Non spostate: {}, la prima: {}. {}	Sin mover: {}, la primera: {}. {}	Niet verplaatst: {}, eerste: {}. {}	Nie przeniesiono: {}, pierwsza: {}. {}	Не перемещено: {}, первый: {}. {}
 Im Spiel · {}	In game · {}	Dans le jeu · {}	Nel gioco · {}	En el juego · {}	In het spel · {}	W grze · {}	В игре · {}
 Ausgeblendet · {}	Hidden · {}	Masquées · {}	Nascoste · {}	Ocultas · {}	Verborgen · {}	Ukryte · {}	Скрытые · {}
-Ausgeblendet: {}	Hidden: {}	Masquées : {}	Nascoste: {}	Ocultadas: {}	Verborgen: {}	Ukryto: {}	Скрыто: {}
-Eingeblendet: {}	Shown: {}	Réaffichées : {}	Mostrate: {}	Mostradas: {}	Weergegeven: {}	Przywrócono: {}	Показано: {}
-Ausgeblendete Strecken erscheinen nicht im Spielmenü. Gelöscht wird nichts.	Hidden routes do not appear in the game menu. Nothing is deleted.	Les lignes masquées n'apparaissent pas dans le menu du jeu. Rien n'est supprimé.	Le linee nascoste non compaiono nel menu del gioco. Non viene eliminato nulla.	Las rutas ocultas no aparecen en el menú del juego. No se borra nada.	Verborgen routes staan niet in het spelmenu. Er wordt niets verwijderd.	Ukryte trasy nie pojawiają się w menu gry. Nic nie jest usuwane.	Скрытые маршруты не отображаются в меню игры. Ничего не удаляется.
 Mehrere auswählen: Strg- oder Umschalt-Klick	Select several: Ctrl or Shift click	Sélection multiple : Ctrl ou Maj + clic	Selezione multipla: Ctrl o Maiusc + clic	Selección múltiple: Ctrl o Mayús + clic	Meerdere kiezen: Ctrl- of Shift-klik	Zaznaczanie wielu: Ctrl lub Shift + klik	Выбор нескольких: Ctrl или Shift + щелчок
-Strecke ausblenden	Hide route	Masquer la ligne	Nascondi linea	Ocultar ruta	Route verbergen	Ukryj trasę	Скрыть маршрут
 {} Strecken ausblenden	Hide {} routes	Masquer {} lignes	Nascondi {} linee	Ocultar {} rutas	{} routes verbergen	Ukryj trasy: {}	Скрыть маршруты: {}
-Strecke einblenden	Show route	Réafficher la ligne	Mostra linea	Mostrar ruta	Route weergeven	Pokaż trasę	Показать маршрут
 {} Strecken einblenden	Show {} routes	Réafficher {} lignes	Mostra {} linee	Mostrar {} rutas	{} routes weergeven	Pokaż trasy: {}	Показать маршруты: {}
-Alle {} einblenden	Show all {}	Tout réafficher ({})	Mostra tutte ({})	Mostrar todas ({})	Alle {} weergeven	Pokaż wszystkie ({})	Показать все ({})
-Alle {} ausblenden	Hide all {}	Tout masquer ({})	Nascondi tutte ({})	Ocultar todas ({})	Alle {} verbergen	Ukryj wszystkie ({})	Скрыть все ({})
 Wieder einblenden	Show again	Réafficher	Mostra di nuovo	Volver a mostrar	Weer weergeven	Pokaż ponownie	Снова показать
 Im Spiel ausblenden	Hide in game	Masquer dans le jeu	Nascondi nel gioco	Ocultar en el juego	In het spel verbergen	Ukryj w grze	Скрыть в игре
 Ordner öffnen	Open folder	Ouvrir le dossier	Apri cartella	Abrir carpeta	Map openen	Otwórz folder	Открыть папку
