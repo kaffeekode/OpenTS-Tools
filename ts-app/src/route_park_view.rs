@@ -11,6 +11,9 @@ use crate::i18n::{tf, tr};
 use crate::theme::{self, *};
 use crate::view::list_row_resp;
 
+/// Setting key: `0` once the hint is closed.
+const HINT: &str = "route_hiding_hint";
+
 #[derive(Default)]
 pub(crate) struct RoutePark {
     /// The routes outside the game.
@@ -20,10 +23,10 @@ pub(crate) struct RoutePark {
     /// Folders marked with Ctrl or Shift click, and where a Shift click starts.
     marked: BTreeSet<String>,
     anchor: Option<String>,
-    /// What the last action moved and in which direction, for "Rückgängig".
-    undo: Option<(Vec<String>, bool)>,
     /// What did not work.
     problem: Option<String>,
+    /// The box that says what hiding is good for: shown until closed or until a route was hidden or shown (`None` = setting not read yet).
+    hint: Option<bool>,
 }
 
 enum Click {
@@ -61,7 +64,6 @@ impl App {
             self.park.problem = Some(text);
             return;
         }
-        self.park.undo = None;
         let root = PathBuf::from(self.railworks.trim());
         let (mut moved, mut failed) = (Vec::new(), Vec::new());
         for folder in folders {
@@ -104,7 +106,8 @@ impl App {
         }
         to.sort_by(|a, b| a.folder.cmp(&b.folder));
         if !moved.is_empty() {
-            self.park.undo = Some((moved, hide));
+            // whoever has used it does not need the hint any more
+            self.close_hiding_hint();
         }
     }
 
@@ -140,6 +143,9 @@ impl App {
                     }
                 });
                 ui.add_space(4.0);
+                if !self.park.tab_hidden {
+                    self.hiding_hint(ui);
+                }
 
                 let hidden = self.park.tab_hidden;
                 let list = if hidden { &self.park.hidden } else { &self.routes };
@@ -165,33 +171,25 @@ impl App {
                     if let Some(problem) = &self.park.problem {
                         ui.label(RichText::new(problem).color(BAD).size(12.5));
                     }
-                    if let Some((moved, was_hide)) = &self.park.undo {
-                        ui.horizontal_wrapped(|ui| {
-                            let text = if *was_hide { tf("Ausgeblendet: {}", &[&moved.len()]) } else { tf("Eingeblendet: {}", &[&moved.len()]) };
-                            ui.label(RichText::new(text).size(12.5));
-                            if ui.link(tr("Rückgängig")).clicked() {
-                                click = Some(Click::Move(moved.clone()));
-                            }
-                        });
-                    }
-                    if hidden {
-                        ui.label(RichText::new(tr("Ausgeblendete Strecken erscheinen nicht im Spielmenü. Gelöscht wird nichts.")).color(MUTED).size(12.0));
-                    }
-                    ui.label(RichText::new(tr("Mehrere auswählen: Strg- oder Umschalt-Klick")).color(MUTED).size(12.0));
-                    let full = egui::vec2(ui.available_width(), 32.0);
+                    // one row, so that the list keeps its height
+                    let size = egui::vec2((ui.available_width() - ui.spacing().item_spacing.x) / 2.0, 30.0);
                     let one = match (hidden, targets.len()) {
-                        (false, 0 | 1) => tr("Strecke ausblenden"),
-                        (false, n) => tf("{} Strecken ausblenden", &[&n]),
-                        (true, 0 | 1) => tr("Strecke einblenden"),
-                        (true, n) => tf("{} Strecken einblenden", &[&n]),
+                        (false, 0 | 1) => tr("Ausblenden"),
+                        (false, n) => tf("{} ausblenden", &[&n]),
+                        (true, 0 | 1) => tr("Einblenden"),
+                        (true, n) => tf("{} einblenden", &[&n]),
                     };
-                    if ui.add_enabled(!targets.is_empty(), egui::Button::new(RichText::new(one).color(Color32::WHITE)).fill(theme::PRIMARY).min_size(full)).clicked() {
-                        click = Some(Click::Move(targets.clone()));
-                    }
-                    let all = if hidden { tf("Alle {} einblenden", &[&shown.len()]) } else { tf("Alle {} ausblenden", &[&shown.len()]) };
-                    if ui.add_enabled(!shown.is_empty(), egui::Button::new(all).min_size(full)).clicked() {
-                        click = Some(Click::Move(shown.clone()));
-                    }
+                    let all = if hidden { tr("Alle einblenden") } else { tr("Alle ausblenden") };
+                    let how = tr("Mehrere auswählen: Strg- oder Umschalt-Klick");
+                    ui.horizontal(|ui| {
+                        let b = egui::Button::new(RichText::new(one).color(Color32::WHITE)).fill(theme::PRIMARY).min_size(size);
+                        if ui.add_enabled(!targets.is_empty(), b).on_hover_text(how).clicked() {
+                            click = Some(Click::Move(targets.clone()));
+                        }
+                        if ui.add_enabled(!shown.is_empty(), egui::Button::new(all).min_size(size)).clicked() {
+                            click = Some(Click::Move(shown.clone()));
+                        }
+                    });
                 });
 
                 let routes_dir = if hidden { route_park::parked_dir } else { route_park::active_dir }(&PathBuf::from(self.railworks.trim()));
@@ -207,7 +205,7 @@ impl App {
                         let x = resp.rect.right() - if warn.is_some() { 82.0 } else { 58.0 };
                         let eye = egui::Rect::from_min_size(egui::pos2(x, resp.rect.top() + 4.0), egui::Vec2::splat(24.0));
                         let mut child = ui.new_child(egui::UiBuilder::new().max_rect(eye));
-                        let (icon, hint) = if hidden { (Icon::EyeOff, tr("Wieder einblenden")) } else { (Icon::Eye, tr("Im Spiel ausblenden")) };
+                        let (icon, hint) = if hidden { (Icon::EyeOff, tr("Wieder einblenden")) } else { (Icon::Eye, tr("Im Spiel ausblenden: so bleibt das Aufgabenmenü übersichtlich")) };
                         if theme::icon_button(&mut child, icon, MUTED, true).on_hover_text(hint).clicked() {
                             click = Some(Click::Move(vec![folder.clone()]));
                         }
@@ -243,7 +241,8 @@ impl App {
                     }
                     if shown.is_empty() {
                         ui.add_space(20.0);
-                        ui.vertical_centered(|ui| ui.label(RichText::new(tr("Keine Strecke gefunden")).color(MUTED)));
+                        let text = if hidden && list.is_empty() { tr("Hier landen Strecken, die du gerade nicht im Spiel sehen willst. Du kannst sie jederzeit zurückholen.") } else { tr("Keine Strecke gefunden") };
+                        ui.vertical_centered(|ui| ui.label(RichText::new(text).color(MUTED)));
                     }
                 });
 
@@ -278,15 +277,40 @@ impl App {
                             self.park.marked = [folder].into();
                         }
                     }
-                    Some(Click::Move(folders)) => {
-                        // "Rückgängig" moves against the direction of the last action
-                        let undo = self.park.undo.as_ref().filter(|u| u.0 == folders).map(|u| !u.1);
-                        self.park_routes(folders, undo.unwrap_or(!hidden));
-                    }
+                    Some(Click::Move(folders)) => self.park_routes(folders, !hidden),
                     Some(Click::Delete(folder)) => self.ask_delete_route(&folder),
                     None => {}
                 }
             });
+    }
+
+    /// Closes the hint for good.
+    fn close_hiding_hint(&mut self) {
+        self.park.hint = Some(false);
+        if let Err(e) = crate::vehicle_pictures::save_setting(HINT, "0") {
+            self.status = e.to_string();
+        }
+    }
+
+    /// What hiding routes is good for, above the list until it is closed or the function was used.
+    fn hiding_hint(&mut self, ui: &mut egui::Ui) {
+        let show = *self.park.hint.get_or_insert_with(|| crate::vehicle_pictures::setting(HINT).as_deref() != Some("0"));
+        if !show {
+            return;
+        }
+        egui::Frame::new().fill(ACCENT.gamma_multiply(0.10)).stroke(Stroke::new(1.0, ACCENT.gamma_multiply(0.4))).corner_radius(8.0).inner_margin(Margin::same(12)).show(ui, |ui| {
+            ui.set_width(ui.available_width());
+            ui.horizontal(|ui| {
+                ui.label(RichText::new(tr("Aufgaben im Spiel schneller finden")).strong());
+                ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                    if ui.small_button("✕").on_hover_text(tr("Hinweis schließen")).clicked() {
+                        self.close_hiding_hint();
+                    }
+                });
+            });
+            ui.add(egui::Label::new(RichText::new(tr("Blende Strecken aus, die du gerade nicht fährst: Das Menü im Train Simulator wird übersichtlicher. Gelöscht wird nichts.")).size(12.5)).wrap());
+        });
+        ui.add_space(4.0);
     }
 
     /// Right of the list while the hidden routes are shown: they cannot be opened.

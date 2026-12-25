@@ -4,7 +4,7 @@
 
 ### Neu
 - Gibt es eine neue Version, meldet sich beim Start ein Fenster: jetzt aktualisieren oder schließen
-- Strecken im Spiel ausblenden und wieder einblenden; gelöscht wird dabei nichts
+- Aufgaben im Spiel schneller finden: Strecken, die du gerade nicht fährst, lassen sich ausblenden und zurückholen; gelöscht wird nichts
 - Anzeigegröße 100 bis 150 % in den Einstellungen (auch mit Strg + und Strg -)
 
 ### Behoben
