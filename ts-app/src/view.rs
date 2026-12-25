@@ -85,7 +85,7 @@ impl App {
     /// Route list on the left, the selected route on the right.
     fn routes_page(&mut self, ui: &mut egui::Ui) {
         let workspace = self.workspace_folder();
-        if workspace.is_some() && !self.routes_strip_open {
+        if workspace.is_some() && !self.routes_strip_open && !self.park.tab_hidden {
             // an open scenario gets the room: the route list shrinks to a strip
             egui::Panel::left("routes_strip")
                 .resizable(false)
@@ -100,6 +100,9 @@ impl App {
             self.routes_list(ui, workspace.is_some());
         }
         match workspace {
+            _ if self.park.tab_hidden => {
+                egui::CentralPanel::default().frame(Self::page_frame()).show(ui, |ui| self.hidden_routes_card(ui));
+            }
             Some(f) => {
                 egui::CentralPanel::default().frame(egui::Frame::new().fill(BG).inner_margin(Margin::same(16))).show(ui, |ui| {
                     self.scenario_workspace(ui, &f);
@@ -111,79 +114,6 @@ impl App {
                 });
             }
         }
-    }
-
-    /// The route list; `collapsible` adds the button that folds it to the strip (while a scenario is open).
-    fn routes_list(&mut self, ui: &mut egui::Ui, collapsible: bool) {
-        egui::Panel::left("routes")
-            .resizable(true)
-            .default_size(330.0)
-            .size_range(260.0..=520.0)
-            .frame(egui::Frame::new().fill(BG).stroke(Stroke::new(1.0, BORDER)).inner_margin(Margin::same(14)))
-            .show(ui, |ui| {
-                ui.horizontal(|ui| {
-                    ui.label(RichText::new(i18n::tr("Strecken")).size(20.0).strong());
-                    theme::chip(ui, format!("{}", self.routes.len()), MUTED);
-                    if collapsible {
-                        ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-                            if theme::icon_button(ui, Icon::ChevronLeft, MUTED, true).on_hover_text(i18n::tr("Streckenliste ausblenden")).clicked() {
-                                self.routes_strip_open = false;
-                            }
-                        });
-                    }
-                });
-                ui.add_space(4.0);
-                ui.add(
-                    egui::TextEdit::singleline(&mut self.filter)
-                        .hint_text(i18n::tr("🔍  Strecke suchen …"))
-                        .desired_width(f32::INFINITY)
-                        .margin(Margin::symmetric(10, 8)),
-                );
-                ui.add_space(6.0);
-
-                let mut order: Vec<usize> = (0..self.routes.len()).collect();
-                order.sort_by_key(|&i| self.routes[i].display_name(&self.language).to_lowercase());
-                let filter = self.filter.to_lowercase();
-                let mut clicked: Option<usize> = None;
-                let mut delete: Option<String> = None;
-                let routes_dir = PathBuf::from(self.railworks.trim()).join("Content").join("Routes");
-                egui::ScrollArea::vertical().auto_shrink([false, false]).show(ui, |ui| {
-                    ui.spacing_mut().item_spacing.y = 4.0;
-                    let mut shown = 0;
-                    for i in order {
-                        let route = &self.routes[i];
-                        let name = route.display_name(&self.language);
-                        if !filter.is_empty() && !name.to_lowercase().contains(&filter) && !route.folder.to_lowercase().contains(&filter) {
-                            continue;
-                        }
-                        shown += 1;
-                        let selected = self.selected.as_deref() == Some(route.folder.as_str());
-                        let dir = routes_dir.join(&route.folder);
-                        let warn = self.route_problem_text(&route.folder);
-                        let resp = list_row_resp(ui, name, &route.folder, selected, Some(&dir), warn.as_deref());
-                        if resp.clicked() {
-                            clicked = Some(i);
-                        }
-                        resp.context_menu(|ui| {
-                            if ui.button(i18n::tr("Löschen …")).clicked() {
-                                delete = Some(route.folder.clone());
-                                ui.close();
-                            }
-                        });
-                    }
-                    if shown == 0 {
-                        ui.add_space(20.0);
-                        ui.vertical_centered(|ui| ui.label(RichText::new(i18n::tr("Keine Strecke gefunden")).color(MUTED)));
-                    }
-                });
-                if let Some(i) = clicked {
-                    let route = self.routes[i].clone();
-                    self.ask_leave(scenario_pending::Leave::Route(route));
-                }
-                if let Some(folder) = delete {
-                    self.ask_delete_route(&folder);
-                }
-            });
     }
 
     /// Settings: paths, caches, offered providers, language, version and updates.
@@ -727,15 +657,15 @@ pub(crate) fn list_row(ui: &mut egui::Ui, name: &str, folder: &str, selected: bo
 
 /// [`list_row`] with an optional warning marker (the text is its tooltip) left of the folder button.
 pub(crate) fn list_row_with(ui: &mut egui::Ui, name: &str, folder: &str, selected: bool, dir: Option<&std::path::Path>, warn: Option<&str>) -> bool {
-    list_row_resp(ui, name, folder, selected, dir, warn).clicked()
+    list_row_resp(ui, name, folder, selected, dir, warn, 0.0).clicked()
 }
 
 /// [`list_row_with`] that returns the response of the row (for a right-click menu).
-pub(crate) fn list_row_resp(ui: &mut egui::Ui, name: &str, folder: &str, selected: bool, dir: Option<&std::path::Path>, warn: Option<&str>) -> egui::Response {
+pub(crate) fn list_row_resp(ui: &mut egui::Ui, name: &str, folder: &str, selected: bool, dir: Option<&std::path::Path>, warn: Option<&str>, reserve: f32) -> egui::Response {
     let size = Vec2::new(ui.available_width(), 50.0);
     let (rect, resp) = ui.allocate_exact_size(size, Sense::click());
     let hovered = resp.contains_pointer();
-    let pad = if dir.is_some() { 26.0 } else { 0.0 } + if warn.is_some() { 22.0 } else { 0.0 };
+    let pad = reserve + if dir.is_some() { 26.0 } else { 0.0 } + if warn.is_some() { 22.0 } else { 0.0 };
     let rect_text = egui::Rect::from_min_max(rect.min, egui::pos2(rect.right() - pad, rect.bottom()));
     if selected {
         ui.painter().rect_filled(rect, 10.0, ACCENT_SOFT);
@@ -763,6 +693,8 @@ pub(crate) fn list_row_resp(ui: &mut egui::Ui, name: &str, folder: &str, selecte
         egui::FontId::proportional(14.5),
         if selected { Color32::WHITE } else { TEXT },
     );
+    // the buttons sit beside the name only: the folder name below has the whole row
+    let clip = ui.painter().with_clip_rect(rect.shrink2(Vec2::new(6.0, 0.0)).intersect(ui.clip_rect()));
     clip.text(
         rect.left_top() + Vec2::new(14.0, 29.0),
         egui::Align2::LEFT_TOP,

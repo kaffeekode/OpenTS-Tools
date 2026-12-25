@@ -40,6 +40,7 @@ pub mod xml_view;
 pub mod tools;
 pub mod lan;
 pub mod route_info;
+pub mod route_park;
 pub mod clone;
 pub mod clone_reskin;
 pub mod where_used;

@@ -183,11 +183,10 @@ pub fn stock_of_all_routes(
     work: &Path,
     cache: &Path,
 ) -> Vec<String> {
-    let routes_dir = railworks.join("Content").join("Routes");
     let serz = railworks.join("serz64.exe");
     let mut rows = Vec::new();
-    for r in crate::list_routes(railworks) {
-        let dir = routes_dir.join(&r.folder);
+    for r in crate::list_routes(railworks).into_iter().chain(crate::route_park::list_parked(railworks)) {
+        let Some(dir) = r.route_file.parent().map(Path::to_path_buf) else { continue };
         match crate::content::check_content(&dir, &serz, index, work, cache) {
             Ok(report) => {
                 let missing: std::collections::BTreeSet<&str> = report.missing.iter().map(String::as_str).collect();
@@ -231,11 +230,11 @@ pub fn stock_of_route_scenarios(route_dir: &Path, index: &AssetIndex, serz: &Pat
 
 /// [`stock_of_route_scenarios`] for every route (very slow: every scenario is converted with `serz64`).
 pub fn stock_of_all_scenarios(railworks: &Path, index: &AssetIndex, work: &Path) -> Vec<String> {
-    let routes_dir = railworks.join("Content").join("Routes");
     let serz = railworks.join("serz64.exe");
     let mut rows = Vec::new();
-    for r in crate::list_routes(railworks) {
-        rows.extend(stock_of_route_scenarios(&routes_dir.join(&r.folder), index, &serz, work));
+    for r in crate::list_routes(railworks).into_iter().chain(crate::route_park::list_parked(railworks)) {
+        let Some(dir) = r.route_file.parent() else { continue };
+        rows.extend(stock_of_route_scenarios(dir, index, &serz, work));
     }
     rows
 }
@@ -884,7 +883,7 @@ pub struct BackupResult {
 /// modification time instead, so no manual set-up is needed.) Never changes `railworks`.
 pub fn backup_railworks(railworks: &Path, dest: &Path, incremental: bool) -> Result<BackupResult> {
     let mut r = BackupResult::default();
-    for folder in ["Assets", "Content"] {
+    for folder in ["Assets", "Content", crate::route_park::PARKED_ROOT] {
         let src_root = railworks.join(folder);
         for e in walkdir::WalkDir::new(&src_root).follow_links(false).into_iter().flatten() {
             if !e.file_type().is_file() {

@@ -26,6 +26,7 @@ mod qd_view;
 mod qd_grid_view;
 mod route_edit;
 mod route_extra;
+mod route_park_view;
 mod route_missing_view;
 mod route_view;
 mod multi_replace_view;
@@ -213,6 +214,8 @@ struct EditorState {
 /// Messages from background threads to the UI thread.
 enum Job {
     Routes(Vec<RouteInfo>),
+    /// The routes outside the game.
+    Hidden(Vec<RouteInfo>),
     Index(Result<Arc<AssetIndex>, String>, f32),
     Check(String, Result<(RouteReport, ContentReport), String>),
     Extra(String, Result<ExtraReport, String>),
@@ -272,6 +275,7 @@ struct App {
     railworks: String,
     language: String,
     routes: Vec<RouteInfo>,
+    park: route_park_view::RoutePark,
     filter: String,
     /// Folder id of the selected route.
     selected: Option<String>,
@@ -421,6 +425,7 @@ impl App {
             swap_history: ts_core::vehicle_cache::SwapHistory::load(&vehicle_store::history_path()),
             swap_history_gen: 0,
             routes_strip_open: false,
+            park: Default::default(),
             rmiss: Default::default(),
             rex: Default::default(),
             redit: Default::default(),
@@ -436,13 +441,16 @@ impl App {
     fn load_routes(&mut self) {
         if self.railworks.trim().is_empty() {
             self.routes.clear();
+            self.park = Default::default();
             self.status = i18n::tr("Kein RailWorks-Ordner gewählt (Einstellungen).");
             return;
         }
         let root = PathBuf::from(self.railworks.trim());
+        self.park = Default::default();
         self.status = i18n::tr("Routen werden geladen …");
         let tx = self.tx.clone();
         thread::spawn(move || {
+            let _ = tx.send(Job::Hidden(ts_core::route_park::list_parked(&root)));
             let _ = tx.send(Job::Routes(list_routes(&root)));
         });
     }
@@ -611,6 +619,7 @@ impl App {
     fn drain_jobs(&mut self) {
         while let Ok(job) = self.rx.try_recv() {
             match job {
+                Job::Hidden(routes) => self.park.hidden = routes,
                 Job::Routes(routes) => {
                     self.status = i18n::tf("{} Routen geladen.", &[&routes.len()]);
                     self.routes = routes;
