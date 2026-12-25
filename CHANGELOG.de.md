@@ -11,6 +11,7 @@
 - Speichern beim Consist-Bauen entfernte Daten aus gespeicherten Consists, die nicht geändert wurden
 - Speichern beim Consist-Bauen konnte gespeicherte Consists löschen: ohne vorheriges Laden oder nach "Save as Named Consist"
 - Gespeicherte Consists werden beim Öffnen des Bereichs von selbst geladen
+- Nach dem Ändern der Szenario- oder Zug-Startzeit fuhren KI-Züge zu falschen Zeiten. Sie behalten jetzt ihre Uhrzeiten, außer du verschiebst sie mit; was nicht mehr passt, wird abgelehnt. Hast du so ein Szenario schon gespeichert, prüfe es bitte
 
 ## 2026.12.25
 

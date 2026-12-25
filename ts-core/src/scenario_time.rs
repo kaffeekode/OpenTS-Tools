@@ -8,12 +8,13 @@
 //!   exactly one per `cDriver` in every file looked at. **Shifted.**
 //! * `<StartTime>` of `ScenarioProperties.xml`: seconds after midnight. **Shifted** (separate file).
 //!
-//! Timetable values inside the driver instructions are stored RELATIVE to the start of their train, so they move with
-//! it and are deliberately **not** rewritten (rewriting them would shift them twice):
+//! `DueTime`, `TimingTestTime` and `EarliestDepartureTime` (float seconds, checked in the game) count from the start of
+//! the **scenario**, not from the start of their train; 0 means "no time". So a computer train keeps its clock times only
+//! if these fields are moved against the scenario start: each of them changes by
+//! `(change of the train start) - (change of the scenario start)`, see [`retime`]. The player's train is left alone: its
+//! `<StartTime>` means nothing to the game and its timetable moves with the scenario start. A field that is not 0 and
+//! would become 0 or less is refused.
 //!
-//! * `DueTime`, `TimingTestTime`, `EarliestDepartureTime` (float seconds): a service arrives at
-//!   `start + DueTime` (e.g. 07:00 + 1653.87 s = 07:28); negative values occur; `EarliestDepartureTime`
-//!   equals `DueTime` where set.
 //! * `ArriveTime`, `DepartTime`, `Deadline` (`sTimeOfDay` hour/minute/second triples): almost always 0:00:00, otherwise
 //!   small offsets where `DepartTime - ArriveTime` is exactly `Duration` minutes (0:10:00, 6:00:00, 9:00:00 …); never a
 //!   clock time near the scenario start.
@@ -35,7 +36,7 @@ use crate::error::{Error, Result};
 /// What to shift.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct ShiftOptions {
-    /// `<StartTime>` of every train (`cDriver`) in `Scenario.bin`; their timetables follow automatically.
+    /// `<StartTime>` of every train (`cDriver`) in `Scenario.bin`, with the timetable of each computer train.
     pub train_starts: bool,
     /// `<StartTime>` in `ScenarioProperties.xml`.
     pub scenario_start: bool,
@@ -52,8 +53,7 @@ impl Default for ShiftOptions {
 pub struct ShiftReport {
     /// Train start times rewritten.
     pub train_starts: usize,
-    /// Timetable entries (`DueTime` of the instruction targets) of those trains. They are relative to the train start
-    /// and move with it; they are counted, not rewritten.
+    /// `DueTime` entries of all trains (they count from the scenario start, see [`retime`]).
     pub timetable_entries: usize,
     /// Train start times at or after 24:00:00 after the shift.
     pub past_midnight: usize,
@@ -147,6 +147,116 @@ fn count_timetable_entries(xml: &str) -> usize {
     n
 }
 
+/// The fields of a train that count from the start of the scenario.
+pub const TIME_TAGS: [&str; 3] = ["DueTime", "EarliestDepartureTime", "TimingTestTime"];
+
+/// Why [`retime`] refused.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub enum TimeRefusal {
+    /// A time of train `consist` would be 0 or less, that is before the start of the scenario.
+    BeforeStart { consist: usize },
+    /// The times of train `consist` would have to move, but a scenario start needed for that cannot be read.
+    NoStart { consist: usize },
+    /// The start time of train `consist` would become negative.
+    NegativeStart { consist: usize },
+}
+
+impl std::fmt::Display for TimeRefusal {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self {
+            TimeRefusal::BeforeStart { consist } => write!(f, "Zug {consist}: eine Fahrplanzeit läge dann vor oder auf dem Szenariostart; nichts geändert"),
+            TimeRefusal::NoStart { consist } => write!(f, "Zug {consist}: die Szenario-Startzeit ist nicht lesbar, die Fahrplanzeiten lassen sich nicht umrechnen; nichts geändert"),
+            TimeRefusal::NegativeStart { consist } => write!(f, "Zug {consist}: die Zugstartzeit würde negativ; nichts geändert"),
+        }
+    }
+}
+
+/// Value ranges (absolute in `xml`) of one [`TIME_TAGS`] element inside `xml[from..to]`: (start of the opening tag,
+/// behind its `>`, start of the closing tag).
+fn time_fields(xml: &str, from: usize, to: usize) -> Vec<(usize, usize, usize)> {
+    let block = &xml[from..to];
+    let mut out = Vec::new();
+    for tag in TIME_TAGS {
+        for (i, _) in block.match_indices(&format!("<{tag}")) {
+            if !matches!(block.as_bytes().get(i + tag.len() + 1), Some(b' ' | b'>')) {
+                continue;
+            }
+            let Some(gt) = block[i..].find('>').map(|g| i + g + 1) else { continue };
+            if block.as_bytes()[gt - 2] == b'/' {
+                continue;
+            }
+            let Some(close) = block[gt..].find('<').map(|c| gt + c) else { continue };
+            out.push((from + i, from + gt, from + close));
+        }
+    }
+    out.sort_unstable();
+    out
+}
+
+/// Per consist, in order, the body of its driver (start, end), in one pass over `xml`.
+fn drivers(xml: &str) -> Vec<Option<(usize, usize)>> {
+    let mut out = Vec::new();
+    let mut pos = 0;
+    while let Some(i) = xml[pos..].find("<cConsist") {
+        let start = pos + i;
+        if !matches!(xml.as_bytes().get(start + 9), Some(b' ' | b'>')) {
+            pos = start + 9;
+            continue;
+        }
+        let Some(end) = xml[start..].find("</cConsist>").map(|e| start + e + "</cConsist>".len()) else { break };
+        out.push(crate::scenario_consists::driver_range(&xml[start..end]).map(|(s, e)| (start + s, start + e)));
+        pos = end;
+    }
+    out
+}
+
+/// All [`TIME_TAGS`] values of every train, per consist, in document order (for comparing two texts).
+pub fn timetable_values(xml: &str) -> Vec<Vec<f32>> {
+    drivers(xml)
+        .into_iter()
+        .map(|d| {
+            let fields = d.map(|(a, b)| time_fields(xml, a, b)).unwrap_or_default();
+            fields.iter().filter_map(|&(_, gt, close)| xml[gt..close].trim().parse().ok()).collect()
+        })
+        .collect()
+}
+
+/// Moves the timetable of the trains: `delta(consist)` seconds are added to every [`TIME_TAGS`] value of that consist
+/// that is not 0; `Some(0.0)` leaves the train alone, `None` = the step is not known (refused if the train has times).
+/// All or nothing: a value that would be 0 or less refuses everything.
+pub fn retime(xml: &str, delta: impl Fn(usize) -> Option<f64>) -> std::result::Result<String, TimeRefusal> {
+    // (range of the whole element up to its closing tag, new text), in document order
+    let mut edits: Vec<(usize, usize, String)> = Vec::new();
+    for (k, driver) in drivers(xml).into_iter().enumerate() {
+        let consist = k + 1;
+        let step = delta(consist);
+        if let (Some((a, b)), false) = (driver, step == Some(0.0)) {
+            for (open, gt, close) in time_fields(xml, a, b) {
+                let Ok(old) = xml[gt..close].trim().parse::<f64>() else { continue };
+                if old == 0.0 {
+                    continue;
+                }
+                let new = old + step.ok_or(TimeRefusal::NoStart { consist })?;
+                if new <= 0.0 {
+                    return Err(TimeRefusal::BeforeStart { consist });
+                }
+                let new = new as f32;
+                let head = crate::scenario_consists::encode_alt(&xml[open..gt], new);
+                edits.push((open, close, format!("{head}{}", number_text(new))));
+            }
+        }
+    }
+    let mut out = String::with_capacity(xml.len() + 64);
+    let mut pos = 0;
+    for (from, to, text) in edits {
+        out.push_str(&xml[pos..from]);
+        out.push_str(&text);
+        pos = to;
+    }
+    out.push_str(&xml[pos..]);
+    Ok(out)
+}
+
 /// Shifts `<StartTime>` of a `ScenarioProperties.xml` by `delta_secs`. Returns the new text and (old, new).
 /// Errors when the element is missing or the result leaves 00:00:00 ..< 24:00:00.
 pub fn shift_properties_xml(xml: &str, delta_secs: i64) -> Result<(String, (f32, f32))> {
@@ -184,7 +294,8 @@ fn plan(route_dir: &Path, folder: &str, delta_secs: i64, options: ShiftOptions, 
     let bin_path = dir.join("Scenario.bin");
     let props_path = dir.join("ScenarioProperties.xml");
     // both files are checked before anything is converted or written: no half shift
-    if options.train_starts && !bin_path.is_file() {
+    // a changed scenario start moves the times of the computer trains, so Scenario.bin is needed in both cases
+    if !bin_path.is_file() {
         return Err(err("Scenario.bin liegt nicht lose im Szenario-Ordner (nur in einer .ap-Datei): nicht unterstützt, erst entpacken"));
     }
     if options.scenario_start && !props_path.is_file() {
@@ -199,13 +310,15 @@ fn plan(route_dir: &Path, folder: &str, delta_secs: i64, options: ShiftOptions, 
         props = Some((props_path, text));
     }
     let mut bin = None;
-    if options.train_starts {
-        let xml = crate::editor::open_document(&bin_path, serz, work)?;
-        let (text, r) = shift_scenario_xml(&xml, delta_secs, options)?;
-        report = ShiftReport { scenario_start: report.scenario_start, ..r };
-        if report.train_starts > 0 {
-            bin = Some((bin_path, text));
-        }
+    let xml = crate::editor::open_document(&bin_path, serz, work)?;
+    let (mut text, r) = shift_scenario_xml(&xml, delta_secs, options)?;
+    report = ShiftReport { scenario_start: report.scenario_start, ..r };
+    // the computer trains: the change of their start minus the change of the scenario start
+    let step = if options.train_starts { delta_secs } else { 0 } - if options.scenario_start { delta_secs } else { 0 };
+    let players: Vec<usize> = crate::scenario_consists::parse_scenario_consists(&xml).iter().filter(|c| c.is_player).map(|c| c.index).collect();
+    text = retime(&text, |c| Some(if players.contains(&c) { 0.0 } else { step as f64 })).map_err(|e| err(e.to_string()))?;
+    if text != xml {
+        bin = Some((bin_path, text));
     }
     Ok(Plan { report, bin, props })
 }
@@ -320,7 +433,7 @@ mod tests {
         assert_eq!(r.timetable_entries, 4);
         assert_eq!(r.past_midnight, 0);
         assert_eq!(y, scenario("25800", "27000.5"));
-        // relative timetable values, offsets, durations and run-time values are byte-identical
+        // this function moves only the train starts: timetable values, offsets, durations and run-time values stay
         for keep in [">372</DueTime>", ">372</EarliestDepartureTime>", ">31.9679</TimingTestTime>", ">10</_iMinute>", ">35</Duration>", ">0</StartTime></cTriggerInstruction>"] {
             assert_eq!(x.matches(keep).count(), y.matches(keep).count(), "{keep}");
         }
@@ -376,13 +489,16 @@ mod tests {
 
     #[test]
     fn writes_only_the_one_scenario_with_bak_and_md5_removed() {
+        // the Scenario.bin has to be read for the times of its computer trains: needs serz64
+        let Some(serz) = crate::testenv::railworks().map(|r| r.join("serz64.exe")).filter(|p| p.is_file()) else { return };
         let base = temp_route("one");
         let (a, b) = (base.join("Scenarios").join("a"), base.join("Scenarios").join("b"));
         for d in [&a, &b] {
             fs::create_dir_all(d).unwrap();
             fs::write(d.join("ScenarioProperties.xml"), PROPS).unwrap();
             fs::write(d.join("ScenarioProperties.xml.MD5"), [7u8; 16]).unwrap();
-            fs::write(d.join("Scenario.bin"), b"not converted in this test").unwrap();
+            let xml = "<?xml version=\"1.0\" encoding=\"utf-8\"?>\n<cRecordSet xmlns:d=\"http://www.kuju.com/TnT/2003/Delta\" d:version=\"1.0\" d:id=\"1\"></cRecordSet>";
+            fs::write(d.join("Scenario.bin"), crate::editor::compile_checked(xml, &serz, &base.join("make")).unwrap().0).unwrap();
         }
         let snapshot = |d: &Path| {
             let mut v: Vec<(String, Vec<u8>)> = fs::read_dir(d).unwrap().flatten().map(|e| (e.file_name().to_string_lossy().into_owned(), fs::read(e.path()).unwrap())).collect();
@@ -391,7 +507,7 @@ mod tests {
         };
         let sibling = snapshot(&b);
         let opts = ShiftOptions { train_starts: false, scenario_start: true };
-        let none = Path::new("no-serz.exe");
+        let none = serz.as_path();
         let r = preview_scenario_time_shift(&base, "a", -780, opts, none, &base.join("work")).unwrap();
         assert_eq!(r.scenario_start, Some((51780.0, 51000.0)));
         assert_eq!(fs::read_to_string(a.join("ScenarioProperties.xml")).unwrap(), PROPS, "preview writes nothing");

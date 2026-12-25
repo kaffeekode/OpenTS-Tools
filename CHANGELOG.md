@@ -11,6 +11,7 @@
 - Saving in the consist builder removed data from saved consists you had not changed
 - Saving in the consist builder could delete saved consists: without loading first, or after "Save as Named Consist"
 - Saved consists now load by themselves when the section is opened
+- After changing the scenario start or a train's start, AI trains ran at the wrong times. They now keep their clock times unless you shift them along; a change that does not fit is refused. If you have saved a scenario like this before, please check it
 
 ## 2026.12.25
 

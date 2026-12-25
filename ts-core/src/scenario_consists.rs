@@ -1127,13 +1127,13 @@ mod start_number_tests {
 // Player consist, single vehicle delete, loading, saved consists.
 
 /// Text range (inside the tags) of the first `<tag ...>text</tag>` in `block`, if the text is `0` or `1`.
-fn bool_tag(block: &str, tag: &str) -> Option<(usize, usize)> {
+pub(crate) fn bool_tag(block: &str, tag: &str) -> Option<(usize, usize)> {
     let (s, e) = tag_text(block, &tag.to_string())?;
     matches!(block[s..e].trim(), "0" | "1").then_some((s, e))
 }
 
 /// The `cDriver` body range of a consist block (absolute inside `block`), or `None` for a consist without driver.
-fn driver_range(block: &str) -> Option<(usize, usize)> {
+pub(crate) fn driver_range(block: &str) -> Option<(usize, usize)> {
     let (d, _) = element(block, "Driver", 0)?;
     if !d.contains("<cDriver") {
         return None;
@@ -2106,7 +2106,7 @@ mod apply_marks_tests {
         let mut marks = ScenarioMarks::default();
         marks.order.insert(1, vec![(2, 1), (2, 0), (1, 0)]);
         let edits = [(1, 2, Edit { add: vec![edit("w.xml").old], copies: 1, ..edit("b.xml") })];
-        let out = apply_scenario_xml_with(&x, &marks, &edits, &[(1, 3, edit("c.xml").old)], &news).unwrap();
+        let out = apply_scenario_xml_with(&x, &marks, &edits, &[(1, 3, edit("c.xml").old)], &news, None).unwrap();
         assert_eq!(ids(&out), ["w.xml", "b.xml", "b.xml", "a.xml"]);
     }
 
@@ -2180,18 +2180,18 @@ mod apply_marks_tests {
         });
         p.delete(&[(1, 2, b.clone())]);
         p.know(&edit("e.xml").old, VehicleKind::Engine);
-        assert_eq!(p.check(&x), Ok(()));
+        assert_eq!(p.check(&x, None), Ok(()));
         // without the new loco the old one may not go any more
         let mut q = p.clone();
         q.edit(1, 2, &b, |e| {
             e.add.clear();
             e.drive_new = None;
         });
-        assert!(q.check(&x).is_err());
+        assert!(q.check(&x, None).is_err());
         // the last vehicle but one goes and a new order puts what came in behind it to the front
         let mut marks = ScenarioMarks::default();
         marks.order.insert(1, vec![(2, 1), (1, 0), (3, 0)]);
-        let out = apply_scenario_xml_with(&x, &marks, &p.edit_list(), &p.deletions(), &[new_vehicle("e.xml", "Engine")]).unwrap();
+        let out = apply_scenario_xml_with(&x, &marks, &p.edit_list(), &p.deletions(), &[new_vehicle("e.xml", "Engine")], None).unwrap();
         assert_eq!(ids(&out), ["e.xml", "a.xml", "c.xml"]);
         assert_eq!(parse_scenario_consists(&out)[0].driven, Some(1));
         // a wagon becomes a loco, is driven, and the old driven one goes
@@ -2201,7 +2201,7 @@ mod apply_marks_tests {
         p.know(&edit("e.xml").old, VehicleKind::Engine);
         p.edit(1, 2, &edit("w.xml").old, |e| e.drive = true);
         p.delete(&[(1, 1, edit("a.xml").old)]);
-        assert_eq!(p.check(&x), Ok(()));
+        assert_eq!(p.check(&x, None), Ok(()));
     }
 
     #[test]
