@@ -195,6 +195,12 @@ impl App {
                     });
                 });
                 ui.add_space(12.0);
+                theme::titled_card(ui, &i18n::tr("Was ist neu?"), &i18n::tr("Die Änderungen der letzten Versionen."), |ui| {
+                    if ui.button(i18n::tr("Anzeigen")).clicked() {
+                        self.whats_new_open();
+                    }
+                });
+                ui.add_space(12.0);
                 theme::titled_card(ui, &i18n::tr("Fahrzeugkacheln"), &i18n::tr("Ohne Bilder sind die Kacheln kleiner und es passen mehr Fahrzeuge nebeneinander."), |ui| {
                     if ui.checkbox(&mut self.tile_pictures, i18n::tr("Vorschaubilder anzeigen")).changed() {
                         if let Err(e) = crate::vehicle_pictures::save_tile_pictures_setting(self.tile_pictures) {
