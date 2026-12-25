@@ -38,13 +38,13 @@ fn parse_clock(text: &str) -> Option<i64> {
 }
 
 /// The offset from `base` for the time of day `secs`. A time of day fits one offset per day: the one closest to the
-/// old value is meant. `None` for a time at or before the scenario's start.
+/// old value is meant. `None` for a time before the scenario's start.
 fn offset_from(base: i64, secs: i64, old: u32) -> Option<u32> {
     let mut offset = (secs - base).rem_euclid(DAY);
     if old > 0 {
         offset += (old as i64 - offset + DAY / 2).div_euclid(DAY) * DAY;
     }
-    u32::try_from(offset).ok().filter(|o| *o > 0)
+    u32::try_from(offset).ok()
 }
 
 /// The values after typing `secs` (time of day) as arrival or departure; `base` is the start of the scenario. At the
@@ -53,6 +53,10 @@ fn offset_from(base: i64, secs: i64, old: u32) -> Option<u32> {
 fn retimed(old: StopTimes, base: i64, secs: i64, departure: bool, arrival_is_due: bool) -> Option<StopTimes> {
     let offset = offset_from(base, secs, old.due)?;
     if departure || arrival_is_due {
+        // a stored 0 would mean "no time"
+        if offset == 0 {
+            return None;
+        }
         return Some(StopTimes { due: offset, ..old });
     }
     // an arrival after the departure is a typing error
@@ -204,7 +208,9 @@ mod tests {
         assert_eq!(retimed(old, start, parse_clock("08:08").unwrap(), false, false), Some(StopTimes { duration: 120, ..old }));
         assert_eq!(retimed(old, start, parse_clock("08:11").unwrap(), false, false), None);
         assert_eq!(retimed(old, start, parse_clock("08:11").unwrap(), false, true), Some(StopTimes { due: 660, ..old }));
-        // at or before the scenario's start there is no stored value for it
+        // a train that stands at its first stop from the scenario's start on
+        assert_eq!(retimed(old, start, start, false, false), Some(StopTimes { duration: 600, ..old }));
+        // at or before the scenario's start there is no stored value for a departure
         assert_eq!(retimed(old, start, start, true, false), None);
         assert_eq!(retimed(old, start, parse_clock("07:59").unwrap(), true, false), None);
         assert_eq!(parse_clock("25:00"), None);
