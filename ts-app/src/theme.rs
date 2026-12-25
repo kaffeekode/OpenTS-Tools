@@ -88,13 +88,16 @@ pub fn titled_card<R>(ui: &mut egui::Ui, title: &str, hint: &str, add: impl FnOn
     })
 }
 
+/// How strongly a chip or tab badge is filled with its own text colour (more costs contrast).
+const CHIP_TINT: f32 = 0.09;
+
 /// A small rounded label such as a status badge.
 pub fn chip(ui: &mut egui::Ui, text: impl Into<String>, color: Color32) -> egui::Response {
     let text: String = text.into();
     let galley = ui.painter().layout_no_wrap(text, FontId::proportional(12.5), color);
     let size = galley.size() + Vec2::new(18.0, 8.0);
     let (rect, resp) = ui.allocate_exact_size(size, Sense::hover());
-    ui.painter().rect_filled(rect, CornerRadius::same(10), color.gamma_multiply(0.16));
+    ui.painter().rect_filled(rect, CornerRadius::same(10), color.gamma_multiply(CHIP_TINT));
     ui.painter().rect_stroke(rect, CornerRadius::same(10), Stroke::new(1.0, color.gamma_multiply(0.45)), StrokeKind::Inside);
     ui.painter().galley(rect.center() - galley.size() / 2.0, galley, color);
     resp
@@ -176,7 +179,9 @@ pub fn tab_pill(ui: &mut egui::Ui, label: &str, badge: Option<(String, Color32)>
             egui::pos2(rect.left() + 7.0 + galley.size().x + 6.0, rect.center().y - 9.0),
             Vec2::new(g.size().x + 12.0, 18.0),
         );
-        ui.painter().rect_filled(b, CornerRadius::same(9), c.gamma_multiply(0.22));
+        // on a dark base, so that the number stays readable on a hovered or selected pill
+        ui.painter().rect_filled(b, CornerRadius::same(9), BG);
+        ui.painter().rect_filled(b, CornerRadius::same(9), c.gamma_multiply(CHIP_TINT));
         ui.painter().galley(b.center() - g.size() / 2.0, g, c);
     }
     resp.clicked()
@@ -539,6 +544,15 @@ mod tests {
             }
         }
         assert!((luminance(MUTED) + 0.05) / (luminance(ACCENT_SOFT) + 0.05) >= 4.5);
+        // chips (on the darkest and lightest surface they sit on) and tab badges (on BG)
+        for fg in [MUTED, ACCENT, OK, WARN, BAD] {
+            for base in [BG, CARD] {
+                let tint = fg.gamma_multiply(CHIP_TINT);
+                let bg = base.blend(tint);
+                let ratio = (luminance(fg) + 0.05) / (luminance(bg) + 0.05);
+                assert!(ratio >= 4.5, "chip {fg:?} on {base:?}: {ratio:.2}");
+            }
+        }
     }
 
     #[test]
