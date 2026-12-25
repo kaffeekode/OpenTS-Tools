@@ -23,8 +23,6 @@ pub(crate) struct RoutePark {
     /// Folders marked with Ctrl or Shift click, and where a Shift click starts.
     marked: BTreeSet<String>,
     anchor: Option<String>,
-    /// What the last action moved and in which direction, for "Rückgängig".
-    undo: Option<(Vec<String>, bool)>,
     /// What did not work.
     problem: Option<String>,
     /// The box that says what hiding is good for: shown until closed or until a route was hidden or shown (`None` = setting not read yet).
@@ -66,7 +64,6 @@ impl App {
             self.park.problem = Some(text);
             return;
         }
-        self.park.undo = None;
         let root = PathBuf::from(self.railworks.trim());
         let (mut moved, mut failed) = (Vec::new(), Vec::new());
         for folder in folders {
@@ -109,7 +106,6 @@ impl App {
         }
         to.sort_by(|a, b| a.folder.cmp(&b.folder));
         if !moved.is_empty() {
-            self.park.undo = Some((moved, hide));
             // whoever has used it does not need the hint any more
             self.close_hiding_hint();
         }
@@ -175,33 +171,25 @@ impl App {
                     if let Some(problem) = &self.park.problem {
                         ui.label(RichText::new(problem).color(BAD).size(12.5));
                     }
-                    if let Some((moved, was_hide)) = &self.park.undo {
-                        ui.horizontal_wrapped(|ui| {
-                            let text = if *was_hide { tf("Ausgeblendet: {}", &[&moved.len()]) } else { tf("Eingeblendet: {}", &[&moved.len()]) };
-                            ui.label(RichText::new(text).size(12.5));
-                            if ui.link(tr("Rückgängig")).clicked() {
-                                click = Some(Click::Move(moved.clone()));
-                            }
-                        });
-                    }
-                    if hidden {
-                        ui.label(RichText::new(tr("Ausgeblendete Strecken erscheinen nicht im Spielmenü. Gelöscht wird nichts.")).color(MUTED).size(12.0));
-                    }
-                    ui.label(RichText::new(tr("Mehrere auswählen: Strg- oder Umschalt-Klick")).color(MUTED).size(12.0));
-                    let full = egui::vec2(ui.available_width(), 32.0);
+                    // one row, so that the list keeps its height
+                    let size = egui::vec2((ui.available_width() - ui.spacing().item_spacing.x) / 2.0, 30.0);
                     let one = match (hidden, targets.len()) {
-                        (false, 0 | 1) => tr("Strecke ausblenden"),
-                        (false, n) => tf("{} Strecken ausblenden", &[&n]),
-                        (true, 0 | 1) => tr("Strecke einblenden"),
-                        (true, n) => tf("{} Strecken einblenden", &[&n]),
+                        (false, 0 | 1) => tr("Ausblenden"),
+                        (false, n) => tf("{} ausblenden", &[&n]),
+                        (true, 0 | 1) => tr("Einblenden"),
+                        (true, n) => tf("{} einblenden", &[&n]),
                     };
-                    if ui.add_enabled(!targets.is_empty(), egui::Button::new(RichText::new(one).color(Color32::WHITE)).fill(theme::PRIMARY).min_size(full)).clicked() {
-                        click = Some(Click::Move(targets.clone()));
-                    }
-                    let all = if hidden { tf("Alle {} einblenden", &[&shown.len()]) } else { tf("Alle {} ausblenden", &[&shown.len()]) };
-                    if ui.add_enabled(!shown.is_empty(), egui::Button::new(all).min_size(full)).clicked() {
-                        click = Some(Click::Move(shown.clone()));
-                    }
+                    let all = if hidden { tr("Alle einblenden") } else { tr("Alle ausblenden") };
+                    let how = tr("Mehrere auswählen: Strg- oder Umschalt-Klick");
+                    ui.horizontal(|ui| {
+                        let b = egui::Button::new(RichText::new(one).color(Color32::WHITE)).fill(theme::PRIMARY).min_size(size);
+                        if ui.add_enabled(!targets.is_empty(), b).on_hover_text(how).clicked() {
+                            click = Some(Click::Move(targets.clone()));
+                        }
+                        if ui.add_enabled(!shown.is_empty(), egui::Button::new(all).min_size(size)).clicked() {
+                            click = Some(Click::Move(shown.clone()));
+                        }
+                    });
                 });
 
                 let routes_dir = if hidden { route_park::parked_dir } else { route_park::active_dir }(&PathBuf::from(self.railworks.trim()));
@@ -289,11 +277,7 @@ impl App {
                             self.park.marked = [folder].into();
                         }
                     }
-                    Some(Click::Move(folders)) => {
-                        // "Rückgängig" moves against the direction of the last action
-                        let undo = self.park.undo.as_ref().filter(|u| u.0 == folders).map(|u| !u.1);
-                        self.park_routes(folders, undo.unwrap_or(!hidden));
-                    }
+                    Some(Click::Move(folders)) => self.park_routes(folders, !hidden),
                     Some(Click::Delete(folder)) => self.ask_delete_route(&folder),
                     None => {}
                 }
