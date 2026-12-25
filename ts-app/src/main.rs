@@ -805,6 +805,7 @@ impl eframe::App for App {
         self.shell(root);
         self.editor_guard(root);
         self.scenario_guard(root);
+        self.update_popup(&ctx);
         self.whats_new_dialog(&ctx);
         self.close_guard(&ctx);
         self.route_edit_dialogs(&ctx);

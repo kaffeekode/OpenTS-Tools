@@ -3,6 +3,7 @@
 ## 2026.12.25
 
 ### New
+- A window at start tells you about a new version: update now or close
 - Hide routes from the game and show them again; nothing is deleted
 - Interface size 100 to 150 % in the settings (also Ctrl + and Ctrl -)
 
