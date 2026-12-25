@@ -1,7 +1,7 @@
 //! The stops of a train's work order with their times, read from and written into a converted `Scenario.bin`.
 //!
 //! A stop is a `cDriverInstructionTarget` of a `cPickUpPassengers` or `cStopAtDestinations` instruction. Times are
-//! seconds after the start of the train's service: `DueTime` is the departure (at the last stop: the arrival), the
+//! seconds after the start of the scenario (also for a train that appears later): `DueTime` is the departure (at the last stop: the arrival), the
 //! arrival is not stored and follows from `Duration`. `Timetabled` says whether the stop has a time at all.
 
 use crate::scenario_consists::{consist_span, element, encode_alt};
@@ -9,7 +9,7 @@ use crate::scenario_consists::{consist_span, element, encode_alt};
 /// The editable values of a stop.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct StopTimes {
-    /// Seconds after the service start.
+    /// Seconds after the start of the scenario.
     pub due: u32,
     /// Seconds the train stands there.
     pub duration: u32,

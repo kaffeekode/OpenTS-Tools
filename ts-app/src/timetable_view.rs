@@ -37,10 +37,21 @@ fn parse_clock(text: &str) -> Option<i64> {
     }
 }
 
-/// The values after typing `secs` (time of day) as arrival or departure. At the last stop and at a "stop at" the
-/// arrival is the stored time itself; elsewhere it is the departure minus the time the train stands.
-fn retimed(old: StopTimes, start: i64, secs: i64, departure: bool, arrival_is_due: bool) -> Option<StopTimes> {
-    let offset = (secs - start).rem_euclid(DAY) as u32;
+/// The offset from `base` for the time of day `secs`. A time of day fits one offset per day: the one closest to the
+/// old value is meant. `None` for a time at or before the scenario's start.
+fn offset_from(base: i64, secs: i64, old: u32) -> Option<u32> {
+    let mut offset = (secs - base).rem_euclid(DAY);
+    if old > 0 {
+        offset += (old as i64 - offset + DAY / 2).div_euclid(DAY) * DAY;
+    }
+    u32::try_from(offset).ok().filter(|o| *o > 0)
+}
+
+/// The values after typing `secs` (time of day) as arrival or departure; `base` is the start of the scenario. At the
+/// last stop and at a "stop at" the arrival is the stored time itself; elsewhere it is the departure minus the time
+/// the train stands.
+fn retimed(old: StopTimes, base: i64, secs: i64, departure: bool, arrival_is_due: bool) -> Option<StopTimes> {
+    let offset = offset_from(base, secs, old.due)?;
     if departure || arrival_is_due {
         return Some(StopTimes { due: offset, ..old });
     }
@@ -72,8 +83,14 @@ impl App {
             ui.colored_label(MUTED, tr("In diesem Szenario ist kein Zug als Spielerzug markiert."));
             return;
         };
-        let Some((train, start)) = player.service.as_ref().map(|s| (player.index, s.start_secs as i64)) else {
+        if player.service.is_none() {
             ui.colored_label(MUTED, tr("Der Spielerzug hat keine Halte."));
+            return;
+        }
+        let train = player.index;
+        // stop times count from the start of the scenario, not from the start time stored for the train
+        let Some(start) = marks.props.start.or(st.ed.file.time_base).map(|s| s as i64) else {
+            ui.colored_label(MUTED, tr("Die Startzeit des Szenarios ist nicht lesbar, deshalb gibt es keine Uhrzeiten."));
             return;
         };
         let xml = st.ed.extras.xml.clone();
@@ -125,9 +142,11 @@ impl App {
                             ui.colored_label(MUTED, tr("ohne Zeit"));
                         } else {
                             let active = matches!(&t.typing, Some((i, d, _)) if *i == stop.index && *d == departure);
+                            // a stored 0 means no time: the field stays empty instead of showing the scenario's start
+                            let shown = if times.due == 0 { String::new() } else { clock(value) };
                             let mut text = match &t.typing {
                                 Some((_, _, s)) if active => s.clone(),
-                                _ => clock(value),
+                                _ => shown.clone(),
                             };
                             let changed_mark = marked.is_some_and(|_| {
                                 let old_due = start + stop.times.due as i64;
@@ -143,7 +162,7 @@ impl App {
                             if r.lost_focus() && active {
                                 t.typing = None;
                                 // an untouched or unreadable text changes nothing
-                                if let Some(new) = parse_clock(&text).filter(|_| text != clock(value)).and_then(|s| retimed(times, start, s, departure, arrival_is_due)) {
+                                if let Some(new) = parse_clock(&text).filter(|_| text != shown).and_then(|s| retimed(times, start, s, departure, arrival_is_due)) {
                                     change = Some((stop.index, new, stop.times));
                                 }
                             }
@@ -185,7 +204,24 @@ mod tests {
         assert_eq!(retimed(old, start, parse_clock("08:08").unwrap(), false, false), Some(StopTimes { duration: 120, ..old }));
         assert_eq!(retimed(old, start, parse_clock("08:11").unwrap(), false, false), None);
         assert_eq!(retimed(old, start, parse_clock("08:11").unwrap(), false, true), Some(StopTimes { due: 660, ..old }));
+        // at or before the scenario's start there is no stored value for it
+        assert_eq!(retimed(old, start, start, true, false), None);
+        assert_eq!(retimed(old, start, parse_clock("07:59").unwrap(), true, false), None);
         assert_eq!(parse_clock("25:00"), None);
         assert_eq!(parse_clock("abc"), None);
+    }
+
+    #[test]
+    fn times_over_midnight_and_over_a_day() {
+        let base = parse_clock("23:30").unwrap();
+        let old = StopTimes { due: 3649, duration: 60, timed: true };
+        assert_eq!(clock(base + 3649), "00:30");
+        assert_eq!(retimed(old, base, parse_clock("00:45").unwrap(), true, false), Some(StopTimes { due: 4500, ..old }));
+        // a value beyond 24 hours stays on its day
+        let long = StopTimes { due: 90_000, ..old };
+        assert_eq!(retimed(long, base, base + 90_060, true, false), Some(StopTimes { due: 90_060, ..old }));
+        // without an old time the next such time of day is meant
+        let none = StopTimes { due: 0, ..old };
+        assert_eq!(retimed(none, base, parse_clock("23:00").unwrap(), true, false), Some(StopTimes { due: 84_600, ..old }));
     }
 }

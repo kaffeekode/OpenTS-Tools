@@ -94,8 +94,8 @@ pub struct ServiceInfo {
     pub picking_up: bool,
     /// Seconds after midnight.
     pub start_secs: f32,
-    /// `start + DueTime` of the final destination, seconds after midnight.
-    pub arrival_secs: f32,
+    /// `DueTime` of the final destination: seconds after the start of the *scenario* (not of this train), 0 = no time.
+    pub dest_due_secs: f32,
 }
 
 impl ServiceInfo {
@@ -146,7 +146,7 @@ fn parse_service(driver: &str) -> ServiceInfo {
         destination,
         picking_up,
         start_secs,
-        arrival_secs: start_secs + number(dest_body, "DueTime"),
+        dest_due_secs: number(dest_body, "DueTime"),
     }
 }
 
@@ -293,14 +293,15 @@ mod tests {
     fn reads_service_details_like_the_reference() {
         // Output for this scenario: 0Mytrain · Special · Mureck platform 2 · 0700 → 0728,
         // Service1 · Low-speed Freight · Mureck Portal 2 · 0720 → 0748.
+        // The reference counts the second arrival from the train's start; the game counts from the scenario start (0700).
         let Some(xml) = crate::testenv::data_text("s6.xml") else { return };
         let list = parse_scenario_consists(&xml);
         let got: Vec<String> = list
             .iter()
             .filter_map(|c| c.service.as_ref())
-            .map(|s| format!("{}|{}|{}|{}|{}", s.name, s.class_label(), s.destination, hhmm(s.start_secs), hhmm(s.arrival_secs)))
+            .map(|s| format!("{}|{}|{}|{}|{}", s.name, s.class_label(), s.destination, hhmm(s.start_secs), hhmm(25200.0 + s.dest_due_secs)))
             .collect();
-        assert_eq!(got, vec!["0Mytrain|Special|Mureck platform 2|0700|0728", "Service1|Low-speed Freight|Mureck Portal 2|0720|0748"]);
+        assert_eq!(got, vec!["0Mytrain|Special|Mureck platform 2|0700|0728", "Service1|Low-speed Freight|Mureck Portal 2|0720|0728"]);
     }
 
     #[test]

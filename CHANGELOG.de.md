@@ -6,6 +6,7 @@
 - Fahrzeuge und Objekte in verknüpften Ordnern (auf ein anderes Laufwerk verschoben) galten als fehlend
 - Nicht lesbare Archive werden jetzt genannt statt still übersprungen
 - „Fehlende prüfen“ beim Zugverband-Bau meldete alles aus .ap-Archiven als fehlend
+- Halte-, Ankunfts- und Auftragszeiten waren falsch, wenn die Startzeit eines Zuges von der des Szenarios abweicht. Hast du so einen Fahrplan schon bearbeitet, prüfe ihn bitte
 
 ## 2026.12.25
 
