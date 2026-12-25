@@ -11,6 +11,9 @@ use crate::i18n::{tf, tr};
 use crate::theme::{self, *};
 use crate::view::list_row_resp;
 
+/// Setting key: `0` once the hint is closed.
+const HINT: &str = "route_hiding_hint";
+
 #[derive(Default)]
 pub(crate) struct RoutePark {
     /// The routes outside the game.
@@ -24,6 +27,8 @@ pub(crate) struct RoutePark {
     undo: Option<(Vec<String>, bool)>,
     /// What did not work.
     problem: Option<String>,
+    /// The box that says what hiding is good for: shown until closed once (`None` = setting not read yet).
+    hint: Option<bool>,
 }
 
 enum Click {
@@ -140,6 +145,9 @@ impl App {
                     }
                 });
                 ui.add_space(4.0);
+                if !self.park.tab_hidden {
+                    self.hiding_hint(ui);
+                }
 
                 let hidden = self.park.tab_hidden;
                 let list = if hidden { &self.park.hidden } else { &self.routes };
@@ -207,7 +215,7 @@ impl App {
                         let x = resp.rect.right() - if warn.is_some() { 82.0 } else { 58.0 };
                         let eye = egui::Rect::from_min_size(egui::pos2(x, resp.rect.top() + 4.0), egui::Vec2::splat(24.0));
                         let mut child = ui.new_child(egui::UiBuilder::new().max_rect(eye));
-                        let (icon, hint) = if hidden { (Icon::EyeOff, tr("Wieder einblenden")) } else { (Icon::Eye, tr("Im Spiel ausblenden")) };
+                        let (icon, hint) = if hidden { (Icon::EyeOff, tr("Wieder einblenden")) } else { (Icon::Eye, tr("Im Spiel ausblenden: so bleibt das Aufgabenmenü übersichtlich")) };
                         if theme::icon_button(&mut child, icon, MUTED, true).on_hover_text(hint).clicked() {
                             click = Some(Click::Move(vec![folder.clone()]));
                         }
@@ -243,7 +251,8 @@ impl App {
                     }
                     if shown.is_empty() {
                         ui.add_space(20.0);
-                        ui.vertical_centered(|ui| ui.label(RichText::new(tr("Keine Strecke gefunden")).color(MUTED)));
+                        let text = if hidden && list.is_empty() { tr("Hier landen Strecken, die du gerade nicht im Spiel sehen willst. Du kannst sie jederzeit zurückholen.") } else { tr("Keine Strecke gefunden") };
+                        ui.vertical_centered(|ui| ui.label(RichText::new(text).color(MUTED)));
                     }
                 });
 
@@ -287,6 +296,30 @@ impl App {
                     None => {}
                 }
             });
+    }
+
+    /// What hiding routes is good for, above the list until it is closed.
+    fn hiding_hint(&mut self, ui: &mut egui::Ui) {
+        let show = *self.park.hint.get_or_insert_with(|| crate::vehicle_pictures::setting(HINT).as_deref() != Some("0"));
+        if !show {
+            return;
+        }
+        egui::Frame::new().fill(ACCENT.gamma_multiply(0.10)).stroke(Stroke::new(1.0, ACCENT.gamma_multiply(0.4))).corner_radius(8.0).inner_margin(Margin::same(12)).show(ui, |ui| {
+            ui.set_width(ui.available_width());
+            ui.horizontal(|ui| {
+                ui.label(RichText::new(tr("Aufgaben im Spiel schneller finden")).strong());
+                ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                    if ui.small_button("✕").on_hover_text(tr("Hinweis schließen")).clicked() {
+                        self.park.hint = Some(false);
+                        if let Err(e) = crate::vehicle_pictures::save_setting(HINT, "0") {
+                            self.status = e.to_string();
+                        }
+                    }
+                });
+            });
+            ui.add(egui::Label::new(RichText::new(tr("Blende Strecken aus, die du gerade nicht fährst: Das Menü im Train Simulator wird übersichtlicher. Gelöscht wird nichts.")).size(12.5)).wrap());
+        });
+        ui.add_space(4.0);
     }
 
     /// Right of the list while the hidden routes are shown: they cannot be opened.

@@ -4,7 +4,7 @@
 
 ### New
 - A window at start tells you about a new version: update now or close
-- Hide routes from the game and show them again; nothing is deleted
+- Find scenarios faster in the game: hide the routes you are not driving and bring them back any time; nothing is deleted
 - Interface size 100 to 150 % in the settings (also Ctrl + and Ctrl -)
 
 ### Fixed
