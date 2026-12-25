@@ -144,13 +144,13 @@ pub(crate) fn save_ui_scale_setting(scale: f32) -> std::io::Result<()> {
     save_setting("ui_scale", &format!("{scale:.2}"))
 }
 
-fn setting(key: &str) -> Option<String> {
+pub(crate) fn setting(key: &str) -> Option<String> {
     let text = std::fs::read_to_string(settings_path()).ok()?;
     text.lines().find_map(|l| l.trim().strip_prefix(key)?.strip_prefix('=').map(str::to_string))
 }
 
 /// Replaces one `key=value` line and keeps the others.
-fn save_setting(key: &str, value: &str) -> std::io::Result<()> {
+pub(crate) fn save_setting(key: &str, value: &str) -> std::io::Result<()> {
     let old = std::fs::read_to_string(settings_path()).unwrap_or_default();
     std::fs::write(settings_path(), with_setting(&old, key, value))
 }

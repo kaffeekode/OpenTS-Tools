@@ -51,6 +51,7 @@ mod update_view;
 mod vehicle_pictures;
 mod vehicle_tiles;
 mod vehicle_store;
+mod whats_new;
 mod view;
 
 use std::path::PathBuf;
@@ -111,6 +112,7 @@ fn main() -> eframe::Result<()> {
             apply_theme(&cc.egui_ctx);
             let mut app = App::new();
             cc.egui_ctx.set_zoom_factor(app.ui_scale);
+            app.whats_new_at_start();
             // a file given on the command line ("Open with", double click) opens in the editor
             if let Some(path) = std::env::args_os().nth(1).map(PathBuf::from).filter(|p| p.is_file()) {
                 app.tab = Tab::Editor;
@@ -330,6 +332,8 @@ struct App {
     tile_pictures: bool,
     /// Zoom factor of the interface as last saved.
     ui_scale: f32,
+    /// The open "What's new" dialog.
+    whats_new: Option<Vec<whats_new::Section>>,
     /// Which vehicle was swapped to which how often (file next to the program); and a counter of its changes.
     swap_history: ts_core::vehicle_cache::SwapHistory,
     swap_history_gen: u64,
@@ -422,6 +426,7 @@ impl App {
             thumbs: vehicle_pictures::Pictures::thumbnails(),
             tile_pictures: vehicle_pictures::tile_pictures_setting(),
             ui_scale: vehicle_pictures::ui_scale_setting(),
+            whats_new: None,
             swap_history: ts_core::vehicle_cache::SwapHistory::load(&vehicle_store::history_path()),
             swap_history_gen: 0,
             routes_strip_open: false,
@@ -800,6 +805,7 @@ impl eframe::App for App {
         self.shell(root);
         self.editor_guard(root);
         self.scenario_guard(root);
+        self.whats_new_dialog(&ctx);
         self.close_guard(&ctx);
         self.route_edit_dialogs(&ctx);
         self.run_pending();
