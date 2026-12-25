@@ -456,22 +456,10 @@ pub fn generate_consist(pool: &[StockRow], loco: Option<&StockRow>, count: usize
     out
 }
 
-/// Rows whose blueprint file is not below `Assets` (`.xml` id checked as `.bin`, like the game's compiled files).
-pub fn missing_entries(assets: &Path, grid: &[SavedEntry]) -> Vec<String> {
+/// Rows whose blueprint is not installed, loose or inside an `.ap` (the same rule as every other check).
+pub fn missing_entries(index: &crate::AssetIndex, grid: &[SavedEntry]) -> Vec<String> {
     grid.iter()
-        .filter(|e| {
-            let b = &e.blueprint;
-            let rel = b.id.replace('/', "\\");
-            let bin = match rel.rsplit_once('.') {
-                Some((s, x)) if x.eq_ignore_ascii_case("xml") => format!("{s}.bin"),
-                _ => rel,
-            };
-            let mut p = assets.join(&b.provider).join(&b.product);
-            for part in bin.split('\\') {
-                p.push(part);
-            }
-            !p.is_file()
-        })
+        .filter(|e| !crate::vehicle_swap::is_installed(&e.blueprint, index))
         .map(|e| e.blueprint.path())
         .collect()
 }
@@ -672,7 +660,8 @@ mod tests {
             SavedEntry { blueprint: bp("P", "Q", "W\\a.xml"), flipped: false },
             SavedEntry { blueprint: bp("P", "Q", "W\\b.xml"), flipped: false },
         ];
-        assert_eq!(missing_entries(&d, &g), vec!["P\\Q\\W\\b.xml".to_string()]);
+        let index = crate::AssetIndex::scan(&d).unwrap();
+        assert_eq!(missing_entries(&index, &g), vec!["P\\Q\\W\\b.xml".to_string()]);
         let _ = fs::remove_dir_all(&d);
     }
 }

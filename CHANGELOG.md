@@ -1,5 +1,12 @@
 # What's new
 
+## 2026.12.26
+
+### Fixed
+- Vehicles and objects in linked folders (moved to another drive) were reported as missing
+- Archives that cannot be read are now named instead of being skipped silently
+- "Check missing" in the consist builder reported everything inside .ap archives as missing
+
 ## 2026.12.25
 
 ### New

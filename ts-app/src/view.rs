@@ -54,6 +54,11 @@ impl App {
                         } else {
                             theme::chip(ui, i18n::tr("Index noch nicht aufgebaut"), MUTED);
                         }
+                        if let Some(bad) = self.index.as_ref().map(|i| i.unreadable_archives()).filter(|b| !b.is_empty()) {
+                            let text = i18n::tf("⚠ {} Archive nicht lesbar", &[&bad.len()]);
+                            let list = bad.iter().take(20).cloned().collect::<Vec<_>>().join("\n");
+                            ui.label(RichText::new(text).color(WARN).size(13.0)).on_hover_text(format!("{}\n\n{list}", i18n::tr("Was darin liegt, kann fälschlich als fehlend erscheinen:")));
+                        }
                         self.update_chip(ui);
                     });
                 });

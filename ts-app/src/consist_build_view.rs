@@ -59,6 +59,8 @@ impl App {
         let rw = PathBuf::from(self.railworks.trim());
         let serz = rw.join("serz64.exe");
         let work = std::env::temp_dir().join("ts-tools-consist-build");
+        let index = self.index.clone();
+        let mut need_index = false;
         STATE.with(|s| {
             let mut s = s.borrow_mut();
             if s.ts_dir.is_empty() {
@@ -70,7 +72,7 @@ impl App {
                     ui.label(tr("Ordner für SavedFiles:"));
                     ui.text_edit_singleline(&mut s.ts_dir);
                 });
-                saved_part(ui, &mut s, &rw, &serz, &work);
+                need_index = saved_part(ui, &mut s, &rw, index.as_deref(), &serz, &work);
                 ui.separator();
                 pool_part(ui, &mut s);
                 ui.separator();
@@ -82,10 +84,14 @@ impl App {
                 }
             });
         });
+        if need_index {
+            self.start_index_build();
+        }
     }
 }
 
-fn saved_part(ui: &mut egui::Ui, s: &mut State, rw: &std::path::Path, serz: &std::path::Path, work: &std::path::Path) {
+/// Returns whether the asset index is wanted but not built yet.
+fn saved_part(ui: &mut egui::Ui, s: &mut State, rw: &std::path::Path, index: Option<&ts_core::AssetIndex>, serz: &std::path::Path, work: &std::path::Path) -> bool {
     ui.label(RichText::new(texts::SAVED_CONSISTS).strong());
     ui.horizontal(|ui| {
         if ui.button(tr("Laden")).clicked() {
@@ -117,7 +123,7 @@ fn saved_part(ui: &mut egui::Ui, s: &mut State, rw: &std::path::Path, serz: &std
         }
     });
     if !s.loaded {
-        return;
+        return false;
     }
     egui::ScrollArea::vertical().id_salt("cb_saved").max_height(120.0).show(ui, |ui| {
         for i in 0..s.saved.len() {
@@ -128,8 +134,8 @@ fn saved_part(ui: &mut egui::Ui, s: &mut State, rw: &std::path::Path, serz: &std
             }
         }
     });
-    let Some(i) = s.sel.filter(|&i| i < s.saved.len()) else { return };
-    let assets = rw.join("Assets");
+    let Some(i) = s.sel.filter(|&i| i < s.saved.len()) else { return false };
+    let mut need_index = false;
     s.grid_sel.resize(s.saved[i].entries.len(), false);
     ui.horizontal(|ui| {
         if ui.button(texts::DELETE).clicked() {
@@ -157,8 +163,16 @@ fn saved_part(ui: &mut egui::Ui, s: &mut State, rw: &std::path::Path, serz: &std
             s.grid_sel.clear();
         }
         if ui.button(tr("Fehlende prüfen")).clicked() {
-            let m = cb::missing_entries(&assets, &s.saved[i].entries);
-            s.msg = if m.is_empty() { tr("Alle Fahrzeuge vorhanden.") } else { format!("{}: {}", texts::MISSING_STOCK, m.join(", ")) };
+            match index {
+                Some(index) => {
+                    let m = cb::missing_entries(index, &s.saved[i].entries);
+                    s.msg = if m.is_empty() { tr("Alle Fahrzeuge vorhanden.") } else { format!("{}: {}", texts::MISSING_STOCK, m.join(", ")) };
+                }
+                None => {
+                    need_index = true;
+                    s.msg = tr("Asset-Index wird einmalig aufgebaut …");
+                }
+            }
         }
     });
     let pick = s.pool_sel.iter().filter_map(|&k| s.pool.get(k)).map(cb::row_entry).collect::<Vec<_>>();
@@ -181,6 +195,7 @@ fn saved_part(ui: &mut egui::Ui, s: &mut State, rw: &std::path::Path, serz: &std
             ui.checkbox(&mut s.grid_sel[k], label);
         }
     });
+    need_index
 }
 
 fn pool_part(ui: &mut egui::Ui, s: &mut State) {

@@ -1,5 +1,12 @@
 # Was ist neu?
 
+## 2026.12.26
+
+### Behoben
+- Fahrzeuge und Objekte in verknüpften Ordnern (auf ein anderes Laufwerk verschoben) galten als fehlend
+- Nicht lesbare Archive werden jetzt genannt statt still übersprungen
+- „Fehlende prüfen“ beim Zugverband-Bau meldete alles aus .ap-Archiven als fehlend
+
 ## 2026.12.25
 
 ### Neu

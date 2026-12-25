@@ -206,6 +206,8 @@ pub struct AssetIndex {
     /// Lower-case `provider` and `provider\product` folders that hold at least one file (loose or archived).
     folders: std::collections::HashSet<String>,
     vehicle_files: Vec<VehicleFile>,
+    /// Archives (relative to `Assets`) that could not be read completely; their content may show up as missing.
+    unreadable: Vec<String>,
 }
 
 impl AssetIndex {
@@ -242,15 +244,16 @@ impl AssetIndex {
 
         // Step 2: read the archives in parallel, one task per archive, so a few huge archives
         // do not leave the other cores idle (the old split was per pack folder).
-        let read: Vec<(Vec<Entry>, Vec<ArchiveSrc>, Vec<VehicleFile>, Vec<Candidate>)> = aps
+        let read: Vec<(Vec<Entry>, Vec<ArchiveSrc>, Vec<VehicleFile>, Vec<Candidate>, Option<String>)> = aps
             .par_iter()
             .map(|(path, rel)| {
                 let (mut e, mut a, mut v, mut c) = (Vec::new(), Vec::new(), Vec::new(), Vec::new());
-                read_archive(path, rel, &mut e, &mut a, &mut v, &mut c);
-                (e, a, v, c)
+                let complete = read_archive(path, rel, &mut e, &mut a, &mut v, &mut c);
+                (e, a, v, c, (!complete).then(|| rel.replace('/', "\\")))
             })
             .collect();
-        for (entries, archives, vehicles, cands) in read {
+        for (entries, archives, vehicles, cands, unreadable) in read {
+            index.unreadable.extend(unreadable);
             let offset = index.archives.len() as u32;
             index.archives.extend(archives);
             index.total += entries.len();
@@ -282,6 +285,7 @@ impl AssetIndex {
                 out
             })
             .collect();
+        index.unreadable.sort();
         // Step 3: files outside `RailVehicles` that may be vehicles: their header decides (cached by path, size, stamp)
         let judged: Vec<(Candidate, bool, bool)> = candidates
             .into_par_iter()
@@ -439,6 +443,11 @@ impl AssetIndex {
         self.total == 0
     }
 
+    /// Archives that could not be read completely, sorted.
+    pub fn unreadable_archives(&self) -> &[String] {
+        &self.unreadable
+    }
+
     /// Number of `.ap` archives that were read.
     pub fn archive_count(&self) -> usize {
         self.archives.len()
@@ -550,7 +559,8 @@ fn collect_keys(assets_root: &Path, child: &Path) -> (Vec<Entry>, Vec<(PathBuf, 
     if child.is_file() {
         visit_file(child, std::fs::metadata(child).ok());
     } else {
-        for item in WalkDir::new(child).follow_links(false) {
+        // players move packs to another drive and link them back: follow, the walk reports link loops as errors
+        for item in WalkDir::new(child).follow_links(true) {
             let Ok(item) = item else { continue };
             if item.file_type().is_file() {
                 visit_file(item.path(), item.metadata().ok());
@@ -562,14 +572,15 @@ fn collect_keys(assets_root: &Path, child: &Path) -> (Vec<Entry>, Vec<(PathBuf, 
 
 /// Appends the entries of every file inside an `.ap` archive. A broken archive
 /// never aborts a scan.
-fn read_archive(ap: &Path, ap_rel: &str, entries: &mut Vec<Entry>, archives: &mut Vec<ArchiveSrc>, vehicles: &mut Vec<VehicleFile>, candidates: &mut Vec<Candidate>) {
+/// Returns `false` when the archive or one of its entries could not be read.
+fn read_archive(ap: &Path, ap_rel: &str, entries: &mut Vec<Entry>, archives: &mut Vec<ArchiveSrc>, vehicles: &mut Vec<VehicleFile>, candidates: &mut Vec<Candidate>) -> bool {
     let parent = match ap_rel.rfind(['\\', '/']) {
         Some(pos) => &ap_rel[..pos],
         None => "",
     };
-    let Ok(file) = File::open(ap) else { return };
+    let Ok(file) = File::open(ap) else { return false };
     let Ok(mut zip) = zip::ZipArchive::new(file) else {
-        return;
+        return false;
     };
     let id = archives.len() as u32;
     let prefix = if parent.is_empty() {
@@ -581,13 +592,23 @@ fn read_archive(ap: &Path, ap_rel: &str, entries: &mut Vec<Entry>, archives: &mu
         path: ap.to_path_buf(),
         prefix,
     });
+    let mut complete = true;
     for i in 0..zip.len() {
-        let Ok(mut entry) = zip.by_index(i) else { continue };
-        if entry.is_dir() {
-            continue;
-        }
-        let Ok(name) = entry.name() else { continue };
-        let name = name.to_string();
+        // the file list alone: an entry packed in a way we cannot unpack still exists
+        let (name, size, crc) = {
+            let Ok(entry) = zip.by_index_raw(i) else {
+                complete = false;
+                continue;
+            };
+            if entry.is_dir() {
+                continue;
+            }
+            let Ok(name) = entry.name() else {
+                complete = false;
+                continue;
+            };
+            (name.to_string(), entry.size(), entry.crc32())
+        };
         let rel = if parent.is_empty() {
             name
         } else {
@@ -596,13 +617,14 @@ fn read_archive(ap: &Path, ap_rel: &str, entries: &mut Vec<Entry>, archives: &mu
         if is_vehicle_file(&rel) {
             vehicles.push(VehicleFile { rel: rel.replace('/', "\\"), src: id, zip_idx: i });
         } else if is_sniff_candidate(&rel) {
-            let mut c = Candidate { rel: rel.replace('/', "\\"), src: id, zip_idx: i, size: entry.size(), stamp: entry.crc32() as u64, judged: None };
+            let mut c = Candidate { rel: rel.replace('/', "\\"), src: id, zip_idx: i, size, stamp: crc as u64, judged: None };
             c.judged = Some(match head_lookup(&c.key()) {
                 Some(v) => (v, false),
                 None => {
                     let mut head = Vec::with_capacity(HEAD_BYTES);
-                    let read = std::io::Read::read_to_end(&mut std::io::Read::take(&mut entry, HEAD_BYTES as u64), &mut head);
-                    (read.is_ok() && is_vehicle_head(&head), true)
+                    let read = zip.by_index(i).is_ok_and(|mut e| std::io::Read::read_to_end(&mut std::io::Read::take(&mut e, HEAD_BYTES as u64), &mut head).is_ok());
+                    // only a header that was read is worth remembering
+                    (read && is_vehicle_head(&head), read)
                 }
             });
             candidates.push(c);
@@ -611,5 +633,34 @@ fn read_archive(ap: &Path, ap_rel: &str, entries: &mut Vec<Entry>, archives: &mu
             key: normalize(&rel),
             src: id,
         });
+    }
+    complete
+}
+
+#[cfg(test)]
+mod missing_tests {
+    use super::*;
+
+    #[test]
+    fn unreadable_archives_are_named_and_linked_packs_are_read() {
+        let root = std::env::temp_dir().join(format!("ts_assets_link_test_{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&root);
+        let assets = root.join("Assets");
+        let pack = root.join("elsewhere").join("Pack");
+        std::fs::create_dir_all(&pack).unwrap();
+        std::fs::create_dir_all(assets.join("Prov")).unwrap();
+        std::fs::write(pack.join("a.bin"), "x").unwrap();
+        std::fs::write(assets.join("Prov").join("broken.ap"), "not a zip").unwrap();
+        #[cfg(windows)]
+        let linked = std::process::Command::new("cmd").args(["/C", "mklink", "/J"]).arg(assets.join("Prov").join("Pack")).arg(&pack).output().is_ok_and(|o| o.status.success());
+        #[cfg(unix)]
+        let linked = std::os::unix::fs::symlink(&pack, assets.join("Prov").join("Pack")).is_ok();
+        let index = AssetIndex::scan(&assets).unwrap();
+        assert_eq!(index.unreadable_archives(), ["Prov\\broken.ap".to_string()]);
+        assert!(linked, "the link could not be made");
+        assert!(index.contains_exact("Prov\\Pack\\a.bin"));
+        // the link first, so removing the tree cannot reach through it
+        let _ = std::fs::remove_dir(assets.join("Prov").join("Pack"));
+        let _ = std::fs::remove_dir_all(&root);
     }
 }
