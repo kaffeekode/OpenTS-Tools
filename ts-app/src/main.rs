@@ -82,17 +82,36 @@ use route_view::{Derived, RouteTab};
 /// (or when `TS_RAILWORKS` points to an install); otherwise the field starts empty and the user picks the folder.
 const SUGGESTED_RAILWORKS: &str = r"C:\Program Files (x86)\Steam\steamapps\common\RailWorks";
 
-fn initial_railworks() -> String {
-    if let Some(p) = std::env::var_os("TS_RAILWORKS").map(PathBuf::from).filter(|p| p.is_dir()) {
+const DEFAULT_LANGUAGE: &str = "German";
+/// Keys of the remembered choices in `view_settings.txt`.
+const RAILWORKS_KEY: &str = "railworks";
+const LANGUAGE_KEY: &str = "language";
+
+/// The folder at start: `TS_RAILWORKS`, else the one chosen before (also when it is missing right now, e.g. on a drive
+/// that is not connected: it must not silently turn into another install), else the suggestion.
+fn start_railworks(env: Option<PathBuf>, saved: Option<String>, suggested: &str) -> String {
+    if let Some(p) = env.filter(|p| p.is_dir()) {
         return p.to_string_lossy().into_owned();
     }
-    if std::path::Path::new(SUGGESTED_RAILWORKS).is_dir() {
-        SUGGESTED_RAILWORKS.to_string()
+    if let Some(s) = saved.filter(|s| !s.trim().is_empty()) {
+        return s;
+    }
+    if std::path::Path::new(suggested).is_dir() {
+        suggested.to_string()
     } else {
         String::new()
     }
 }
-const DEFAULT_LANGUAGE: &str = "German";
+
+/// The language chosen before, when it is one the program knows.
+fn start_language(saved: Option<String>) -> String {
+    saved.filter(|s| LANGUAGES.iter().any(|l| l == s)).unwrap_or_else(|| DEFAULT_LANGUAGE.to_string())
+}
+
+/// Whether a typed or picked folder is worth remembering (half-typed paths are not).
+fn looks_like_railworks(p: &std::path::Path) -> bool {
+    p.join("serz64.exe").is_file() || p.join("Assets").is_dir() || p.join("Content").join("Routes").is_dir()
+}
 
 fn main() -> eframe::Result<()> {
     // header sniff results of the asset scan, kept next to the program (only new or changed files are read again)
@@ -276,6 +295,9 @@ struct App {
     stock_filter: String,
     railworks: String,
     language: String,
+    /// The values at start or saved last: only a change by the user is written.
+    saved_railworks: String,
+    saved_language: String,
     routes: Vec<RouteInfo>,
     park: route_park_view::RoutePark,
     filter: String,
@@ -355,6 +377,10 @@ struct App {
 impl App {
     fn new() -> Self {
         let (tx, rx) = mpsc::channel();
+        let env = std::env::var_os("TS_RAILWORKS").map(PathBuf::from);
+        let railworks = start_railworks(env, vehicle_pictures::setting(RAILWORKS_KEY), SUGGESTED_RAILWORKS);
+        let language = start_language(vehicle_pictures::setting(LANGUAGE_KEY));
+        i18n::set_language(&language);
         let mut app = Self {
             save_as: String::new(),
             confirm_mixmap: false,
@@ -384,8 +410,10 @@ impl App {
             pend: Pending::default(),
             derived: None,
             stock_filter: String::new(),
-            railworks: initial_railworks(),
-            language: DEFAULT_LANGUAGE.to_string(),
+            railworks: railworks.clone(),
+            language: language.clone(),
+            saved_railworks: railworks,
+            saved_language: language,
             routes: Vec::new(),
             filter: String::new(),
             selected: None,
@@ -441,6 +469,22 @@ impl App {
         };
         app.load_routes();
         app
+    }
+
+    /// Writes a changed RailWorks folder or language, so that the next start (also after an update) has them.
+    fn remember_choices(&mut self) {
+        if self.railworks != self.saved_railworks && looks_like_railworks(std::path::Path::new(self.railworks.trim())) {
+            self.saved_railworks = self.railworks.clone();
+            if let Err(e) = vehicle_pictures::save_setting(RAILWORKS_KEY, self.railworks.trim()) {
+                self.status = i18n::tf("Einstellung nicht gespeichert: {}", &[&e]);
+            }
+        }
+        if self.language != self.saved_language {
+            self.saved_language = self.language.clone();
+            if let Err(e) = vehicle_pictures::save_setting(LANGUAGE_KEY, &self.language) {
+                self.status = i18n::tf("Einstellung nicht gespeichert: {}", &[&e]);
+            }
+        }
     }
 
     fn load_routes(&mut self) {
@@ -803,6 +847,7 @@ impl eframe::App for App {
             ctx.request_repaint();
         }
         self.shell(root);
+        self.remember_choices();
         self.editor_guard(root);
         self.scenario_guard(root);
         self.update_popup(&ctx);
@@ -946,5 +991,28 @@ impl App {
             let result = check_consists_in(&folder, &serz, &index, &cache).map_err(|e| e.to_string());
             let _ = tx.send(Job::Consists(folder, result));
         });
+    }
+}
+
+#[cfg(test)]
+mod start_tests {
+    use super::*;
+
+    #[test]
+    fn a_chosen_folder_wins_over_the_suggestion() {
+        let here = std::env::temp_dir();
+        let suggested = here.to_string_lossy().into_owned();
+        let saved = Some(r"Z:\not connected\RailWorks".to_string());
+        assert_eq!(start_railworks(None, saved.clone(), &suggested), saved.clone().unwrap());
+        assert_eq!(start_railworks(Some(here.clone()), saved, "x"), suggested);
+        assert_eq!(start_railworks(None, None, &suggested), suggested);
+        assert_eq!(start_railworks(None, Some(" ".into()), r"Z:\nothing"), "");
+    }
+
+    #[test]
+    fn a_known_language_is_kept() {
+        assert_eq!(start_language(Some("Dutch".into())), "Dutch");
+        assert_eq!(start_language(Some("Klingon".into())), DEFAULT_LANGUAGE);
+        assert_eq!(start_language(None), DEFAULT_LANGUAGE);
     }
 }

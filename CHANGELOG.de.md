@@ -7,6 +7,9 @@
 - Nicht lesbare Archive werden jetzt genannt statt still übersprungen
 - „Fehlende prüfen“ beim Zugverband-Bau meldete alles aus .ap-Archiven als fehlend
 - Halte-, Ankunfts- und Auftragszeiten waren falsch, wenn die Startzeit eines Zuges von der des Szenarios abweicht. Hast du so einen Fahrplan schon bearbeitet, prüfe ihn bitte
+- Der gewählte RailWorks-Ordner und die Sprache gingen bei jedem Neustart verloren, auch nach einem Update. Bitte einmal neu einstellen
+- Speichern beim Consist-Bauen entfernte Daten aus gespeicherten Consists, die nicht geändert wurden
+- Speichern beim Consist-Bauen konnte gespeicherte Consists löschen: ohne vorheriges Laden oder nach "Save as Named Consist"
 
 ## 2026.12.25
 
