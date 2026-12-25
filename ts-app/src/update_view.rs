@@ -44,6 +44,8 @@ pub(crate) struct UpdateUi {
     checking: bool,
     installing: bool,
     confirm: bool,
+    /// The "new version" dialog after the check at start is open.
+    popup: bool,
     latest: Option<Release>,
     /// The last error of a manual check or of an install.
     error: Option<String>,
@@ -62,7 +64,7 @@ impl UpdateUi {
             }
         }
         let check_on_start = exe.as_deref().map(settings_path).and_then(|p| std::fs::read_to_string(p).ok()).map_or(true, |t| up::parse_check_on_start(&t));
-        Self { exe, check_on_start, start_pending: check_on_start, checking: false, installing: false, confirm: false, latest: None, error: None, installed: None, about: false }
+        Self { exe, check_on_start, start_pending: check_on_start, checking: false, installing: false, confirm: false, popup: false, latest: None, error: None, installed: None, about: false }
     }
 
     fn dev_build(&self) -> bool {
@@ -244,6 +246,8 @@ impl App {
                     Ok(r) => {
                         self.upd.latest = Some(r);
                         self.upd.error = None;
+                        // the check at start announces a newer version; a manual one is answered in the settings
+                        self.upd.popup = !manual && self.upd.newer().is_some();
                     }
                     Err(e) if manual => self.upd.error = Some(e),
                     Err(_) => {}
@@ -271,6 +275,85 @@ impl App {
         let r = ui.interact(r.rect, egui::Id::unique("update_chip"), Sense::click()).on_hover_text(tr("Einstellungen → Version und Updates"));
         if r.clicked() && self.tab != Tab::Settings {
             self.ask_leave(crate::scenario_pending::Leave::Nav(Tab::Settings));
+        }
+    }
+
+    /// The checkbox "check at start", saved at once.
+    fn check_on_start_box(&mut self, ui: &mut egui::Ui) {
+        if ui.checkbox(&mut self.upd.check_on_start, tr("Beim Start nach Updates suchen")).changed() {
+            if let Some(exe) = &self.upd.exe {
+                if let Err(e) = std::fs::write(settings_path(exe), up::format_settings(self.upd.check_on_start)) {
+                    self.status = tf("Einstellung nicht gespeichert: {}", &[&e]);
+                }
+            }
+        }
+    }
+
+    /// Starts the installed version and closes this one.
+    fn restart_updated(&mut self, ctx: &egui::Context) {
+        let Some(exe) = self.upd.exe.clone() else { return };
+        match std::process::Command::new(&exe).current_dir(exe.parent().unwrap_or(Path::new("."))).spawn() {
+            Ok(_) => ctx.send_viewport_cmd(egui::ViewportCommand::Close),
+            Err(e) => self.upd.error = Some(tf("Neustart fehlgeschlagen ({}). Das Programm bitte selbst neu starten.", &[&e])),
+        }
+    }
+
+    /// "A new version is there": update now or close. Opened by the check at start, after "What's new" is closed.
+    pub(crate) fn update_popup(&mut self, ctx: &egui::Context) {
+        if !self.upd.popup || self.whats_new.is_some() {
+            return;
+        }
+        let Some(r) = self.upd.newer().cloned() else { return };
+        let (dev, has_sums) = (self.upd.dev_build(), r.asset(up::SUMS_NAME).is_some());
+        let (mut install, mut restart, mut close) = (false, false, false);
+        let held = self.close_would_lose();
+        let frame = egui::Frame::popup(&ctx.global_style()).inner_margin(egui::Margin::symmetric(32, 28));
+        let modal = egui::Modal::new(egui::Id::unique("update_popup")).frame(frame).show(ctx, |ui| {
+            ui.set_width(440.0_f32.min(ui.ctx().content_rect().width() - 100.0));
+            ui.label(RichText::new(tr("Neue Version verfügbar")).size(20.0).strong());
+            ui.add_space(8.0);
+            ui.label(tf("Neue Version {} verfügbar (du hast {}).", &[&r.version, &CURRENT]));
+            ui.add_space(4.0);
+            ui.label(RichText::new(tr("Beim Aktualisieren wird OpenTS-Tools.exe ersetzt. Einstellungen und Zwischenspeicher bleiben erhalten.")).color(MUTED).size(12.5));
+            if dev {
+                ui.label(RichText::new(tr("Entwicklungs-Build: Installieren ist abgeschaltet, die Prüfung funktioniert.")).color(MUTED).size(12.5));
+            } else if !has_sums {
+                ui.label(RichText::new(tr("Installation abgelehnt: zu diesem Release gibt es keine Prüfsumme (SHA256SUMS.txt). Nichts wurde geändert.")).color(MUTED).size(12.5));
+            }
+            if self.upd.installing {
+                ui.horizontal(|ui| {
+                    ui.spinner();
+                    ui.label(RichText::new(tr("Wird heruntergeladen und geprüft …")).color(MUTED));
+                });
+            }
+            if let Some(v) = &self.upd.installed {
+                ui.label(RichText::new(tf("Version {} ist installiert. Neu starten, um sie zu verwenden.", &[v])).color(OK));
+            }
+            if let Some(e) = &self.upd.error {
+                ui.label(RichText::new(e).color(BAD));
+            }
+            ui.add_space(12.0);
+            self.check_on_start_box(ui);
+            ui.add_space(12.0);
+            ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                if self.upd.installed.is_some() {
+                    let b = ui.add_enabled(!held, egui::Button::new(tr("Neu starten")));
+                    restart = b.on_disabled_hover_text(tr("Erst offene Änderungen speichern oder verwerfen und laufende Schreibvorgänge abwarten.")).clicked();
+                } else {
+                    let can = !dev && has_sums && !self.upd.busy();
+                    install = ui.add_enabled_ui(can, |ui| theme::primary_button(ui, &tr("Jetzt aktualisieren"))).inner.clicked();
+                }
+                close = ui.button(tr("Schließen")).clicked();
+            });
+        });
+        if close || modal.should_close() {
+            self.upd.popup = false;
+        }
+        if install {
+            self.start_update_install(ctx);
+        }
+        if restart {
+            self.restart_updated(ctx);
         }
     }
 
@@ -329,13 +412,7 @@ impl App {
                     ui.spinner();
                 }
             });
-            if ui.checkbox(&mut self.upd.check_on_start, tr("Beim Start nach Updates suchen")).changed() {
-                if let Some(exe) = &self.upd.exe {
-                    if let Err(e) = std::fs::write(settings_path(exe), up::format_settings(self.upd.check_on_start)) {
-                        self.status = tf("Einstellung nicht gespeichert: {}", &[&e]);
-                    }
-                }
-            }
+            self.check_on_start_box(ui);
             ui.add_space(4.0);
             if let Some(v) = &self.upd.installed {
                 ui.label(RichText::new(tf("Version {} ist installiert. Neu starten, um sie zu verwenden.", &[v])).color(OK));
@@ -408,12 +485,7 @@ impl App {
             self.start_update_install(&ctx);
         }
         if restart {
-            if let Some(exe) = self.upd.exe.clone() {
-                match std::process::Command::new(&exe).current_dir(exe.parent().unwrap_or(Path::new("."))).spawn() {
-                    Ok(_) => ctx.send_viewport_cmd(egui::ViewportCommand::Close),
-                    Err(e) => self.upd.error = Some(tf("Neustart fehlgeschlagen ({}). Das Programm bitte selbst neu starten.", &[&e])),
-                }
-            }
+            self.restart_updated(&ctx);
         }
     }
 }

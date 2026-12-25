@@ -3,6 +3,7 @@
 ## 2026.12.25
 
 ### Neu
+- Gibt es eine neue Version, meldet sich beim Start ein Fenster: jetzt aktualisieren oder schließen
 - Strecken im Spiel ausblenden und wieder einblenden; gelöscht wird dabei nichts
 - Anzeigegröße 100 bis 150 % in den Einstellungen (auch mit Strg + und Strg -)
 
