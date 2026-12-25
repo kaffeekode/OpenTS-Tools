@@ -2,6 +2,9 @@
 
 ## 2026.12.26
 
+### Verbessert
+- Die installierten Assets werden beim Start schneller eingelesen
+
 ### Behoben
 - Fahrzeuge und Objekte in verknüpften Ordnern (auf ein anderes Laufwerk verschoben) galten als fehlend
 - Nicht lesbare Archive werden jetzt genannt statt still übersprungen

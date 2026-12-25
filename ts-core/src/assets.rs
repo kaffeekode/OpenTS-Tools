@@ -6,15 +6,15 @@
 //! the file has when the archive is unpacked.
 //!
 //! Besides the key, every entry remembers where it lives (loose file or which
-//! archive), so a file can be located later. The scan runs in parallel across
-//! the top-level pack folders.
+//! archive), so a file can be located later. The scan reads the folders in
+//! parallel, following links like `walkdir` with `follow_links` does.
 
 use std::collections::HashMap;
 use std::fs::File;
 use std::path::{Path, PathBuf};
 
 use rayon::prelude::*;
-use walkdir::WalkDir;
+use same_file::Handle;
 
 use crate::error::Result;
 
@@ -178,6 +178,7 @@ fn head_cache_update(fresh: Vec<(HeadKey, bool)>, seen: &std::collections::HashS
 }
 
 /// A file outside `RailVehicles` whose header decides whether it is a vehicle.
+#[derive(Debug)]
 struct Candidate {
     rel: String,
     /// Index into the archive list, or `LOOSE`.
@@ -219,8 +220,8 @@ impl AssetIndex {
         };
 
         head_cache_prepare();
-        // Step 1: walk the pack folders in parallel (loose files, plus the list of archives found).
-        let walked: Vec<(Vec<Entry>, Vec<(PathBuf, String)>, Vec<VehicleFile>, Vec<Candidate>)> = children
+        // Step 1: walk all folders in parallel (loose files, plus the list of archives found).
+        let walked: Vec<Walked> = children
             .par_iter()
             .map(|child| collect_keys(assets_root, child))
             .collect();
@@ -231,7 +232,7 @@ impl AssetIndex {
         };
         let mut aps: Vec<(PathBuf, String)> = Vec::new();
         let mut candidates: Vec<Candidate> = Vec::new();
-        for (loose, found, vehicles, cands) in walked {
+        for Walked { entries: loose, archives: found, vehicles, candidates: cands } in walked {
             index.total += loose.len();
             index.vehicle_files.extend(vehicles);
             candidates.extend(cands);
@@ -521,15 +522,17 @@ impl AssetIndex {
     }
 }
 
-/// Collects entries for one child of `Assets` (a pack folder or a loose file).
-/// Archive ids in the returned entries are local to the returned archive list.
-fn collect_keys(assets_root: &Path, child: &Path) -> (Vec<Entry>, Vec<(PathBuf, String)>, Vec<VehicleFile>, Vec<Candidate>) {
-    let mut entries = Vec::new();
-    let mut archives = Vec::new();
-    let mut vehicles = Vec::new();
-    let mut candidates = Vec::new();
+/// The loose files found below a folder, in the order a depth-first walk meets them, and the archives to read.
+#[derive(Debug, Default)]
+struct Walked {
+    entries: Vec<Entry>,
+    archives: Vec<(PathBuf, String)>,
+    vehicles: Vec<VehicleFile>,
+    candidates: Vec<Candidate>,
+}
 
-    let mut visit_file = |path: &Path, meta: Option<std::fs::Metadata>| {
+impl Walked {
+    fn file(&mut self, assets_root: &Path, path: &Path, meta: Option<std::fs::Metadata>) {
         let Ok(rel) = path.strip_prefix(assets_root) else {
             return;
         };
@@ -539,35 +542,105 @@ fn collect_keys(assets_root: &Path, child: &Path) -> (Vec<Entry>, Vec<(PathBuf, 
             .map(|e| e.eq_ignore_ascii_case("ap"))
             .unwrap_or(false);
         if is_ap {
-            archives.push((path.to_path_buf(), rel.to_string()));
-        } else {
-            if is_vehicle_file(&rel) {
-                vehicles.push(VehicleFile { rel: rel.replace('/', "\\"), src: LOOSE, zip_idx: 0 });
-            } else if is_sniff_candidate(&rel) {
-                if let Some(m) = meta {
-                    let t = m.modified().ok().and_then(|t| t.duration_since(std::time::UNIX_EPOCH).ok()).map(|d| d.as_secs()).unwrap_or(0);
-                    candidates.push(Candidate { rel: rel.replace('/', "\\"), src: LOOSE, zip_idx: 0, size: m.len(), stamp: t, judged: None });
-                }
-            }
-            entries.push(Entry {
-                key: normalize(&rel),
-                src: LOOSE,
-            });
+            self.archives.push((path.to_path_buf(), rel.to_string()));
+            return;
         }
-    };
-
-    if child.is_file() {
-        visit_file(child, std::fs::metadata(child).ok());
-    } else {
-        // players move packs to another drive and link them back: follow, the walk reports link loops as errors
-        for item in WalkDir::new(child).follow_links(true) {
-            let Ok(item) = item else { continue };
-            if item.file_type().is_file() {
-                visit_file(item.path(), item.metadata().ok());
+        if is_vehicle_file(&rel) {
+            self.vehicles.push(VehicleFile { rel: rel.replace('/', "\\"), src: LOOSE, zip_idx: 0 });
+        } else if is_sniff_candidate(&rel) {
+            if let Some(m) = meta {
+                let t = m.modified().ok().and_then(|t| t.duration_since(std::time::UNIX_EPOCH).ok()).map(|d| d.as_secs()).unwrap_or(0);
+                self.candidates.push(Candidate { rel: rel.replace('/', "\\"), src: LOOSE, zip_idx: 0, size: m.len(), stamp: t, judged: None });
             }
+        }
+        self.entries.push(Entry {
+            key: normalize(&rel),
+            src: LOOSE,
+        });
+    }
+
+    fn append(&mut self, mut other: Walked) {
+        self.entries.append(&mut other.entries);
+        self.archives.append(&mut other.archives);
+        self.vehicles.append(&mut other.vehicles);
+        self.candidates.append(&mut other.candidates);
+    }
+}
+
+/// Collects entries for one child of `Assets` (a pack folder or a loose file).
+///
+/// Players move packs to another drive and link them back, so links (junctions included) are followed. A link to a
+/// folder that the walk is already inside of, or that lies above the pack, is skipped: that would never end.
+fn collect_keys(assets_root: &Path, child: &Path) -> Walked {
+    if child.is_file() {
+        let mut out = Walked::default();
+        out.file(assets_root, child, std::fs::metadata(child).ok());
+        return out;
+    }
+    let Ok(meta) = std::fs::symlink_metadata(child) else { return Walked::default() };
+    // every folder above the pack (above its target, if it is a link)
+    let above: Vec<Handle> = match child.canonicalize() {
+        Ok(real) => real.ancestors().skip(1).filter_map(|p| Handle::from_path(p).ok()).collect(),
+        Err(_) => Vec::new(),
+    };
+    let enter = if meta.file_type().is_symlink() { is_new_folder(child, &above, None) } else { meta.is_dir() };
+    if enter { walk_folder(assets_root, child, child, &above) } else { Walked::default() }
+}
+
+/// Whether the link at `path` leads to a folder the walk is not inside of already. `above` are the folders above the
+/// pack, `walk` is the pack and the folder the link was found in. Folders are only opened here, when there is a link:
+/// doing it for each of the some 70,000 folders of an installation costs as much as listing them.
+fn is_new_folder(path: &Path, above: &[Handle], walk: Option<(&Path, &Path)>) -> bool {
+    if !std::fs::metadata(path).is_ok_and(|m| m.is_dir()) {
+        return false;
+    }
+    let Ok(target) = Handle::from_path(path) else { return false };
+    let inside = walk.into_iter().flat_map(|(pack, dir)| dir.ancestors().take_while(move |p| p.starts_with(pack)));
+    // a folder that cannot be identified might be the target: then the link is not followed
+    !above.contains(&target) && inside.map(Handle::from_path).all(|h| h.is_ok_and(|h| h != target))
+}
+
+/// Walks one folder of the pack `pack`, its sub-folders in parallel. `above` identifies the folders above the pack.
+/// The result is in the order of the folder listing, a sub-folder's files at the place of the sub-folder.
+fn walk_folder(assets_root: &Path, pack: &Path, dir: &Path, above: &[Handle]) -> Walked {
+    enum Item {
+        File(PathBuf, Option<std::fs::Metadata>),
+        Folder,
+    }
+    let mut out = Walked::default();
+    let Ok(listing) = std::fs::read_dir(dir) else { return out };
+
+    let mut items = Vec::new();
+    let mut folders = Vec::new();
+    for entry in listing {
+        let Ok(entry) = entry else { continue };
+        let Ok(kind) = entry.file_type() else { continue };
+        let path = entry.path();
+        if kind.is_symlink() {
+            let Ok(target) = std::fs::metadata(&path) else { continue };
+            if target.is_file() {
+                items.push(Item::File(path, Some(target)));
+            } else if is_new_folder(&path, above, Some((pack, dir))) {
+                folders.push(path);
+                items.push(Item::Folder);
+            }
+        } else if kind.is_dir() {
+            folders.push(path);
+            items.push(Item::Folder);
+        } else if kind.is_file() {
+            // on Windows the listing already holds size and time: no extra disk access
+            items.push(Item::File(path, entry.metadata().ok()));
         }
     }
-    (entries, archives, vehicles, candidates)
+    let walked: Vec<Walked> = folders.par_iter().map(|f| walk_folder(assets_root, pack, f, above)).collect();
+    let mut walked = walked.into_iter();
+    for item in items {
+        match item {
+            Item::File(path, meta) => out.file(assets_root, &path, meta),
+            Item::Folder => out.append(walked.next().unwrap_or_default()),
+        }
+    }
+    out
 }
 
 /// Appends the entries of every file inside an `.ap` archive. A broken archive
@@ -635,6 +708,112 @@ fn read_archive(ap: &Path, ap_rel: &str, entries: &mut Vec<Entry>, archives: &mu
         });
     }
     complete
+}
+
+#[cfg(test)]
+mod walk_tests {
+    use super::*;
+
+    /// The walk as it was done before with `walkdir`: the parallel one has to give the same, in the same order.
+    fn with_walkdir(assets_root: &Path, child: &Path) -> Walked {
+        let mut out = Walked::default();
+        if child.is_file() {
+            out.file(assets_root, child, std::fs::metadata(child).ok());
+        } else {
+            for item in walkdir::WalkDir::new(child).follow_links(true).into_iter().flatten() {
+                if item.file_type().is_file() {
+                    out.file(assets_root, item.path(), item.metadata().ok());
+                }
+            }
+        }
+        out
+    }
+
+    fn link_folder(target: &Path, link: &Path) -> bool {
+        #[cfg(windows)]
+        {
+            // cmd does not take forward slashes
+            let native = |p: &Path| p.to_string_lossy().replace('/', "\\");
+            std::process::Command::new("cmd").args(["/C", "mklink", "/J"]).arg(native(link)).arg(native(target)).output().is_ok_and(|o| o.status.success())
+        }
+        #[cfg(unix)]
+        {
+            std::os::unix::fs::symlink(target, link).is_ok()
+        }
+    }
+
+    #[test]
+    fn links_and_loops_give_the_same_as_walkdir() {
+        let root = std::env::temp_dir().join(format!("ts_assets_walk_test_{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&root);
+        let assets = root.join("Assets");
+        let away = root.join("away");
+        let file = |p: PathBuf| {
+            std::fs::create_dir_all(p.parent().unwrap()).unwrap();
+            std::fs::write(p, "x").unwrap();
+        };
+        file(assets.join("top.bin"));
+        file(assets.join("Alpha/One/RailVehicles/Kind/car.bin"));
+        file(assets.join("Alpha/One/Other/maybe.bin"));
+        file(assets.join("Alpha/One/z.txt"));
+        file(assets.join("Alpha/pack.ap"));
+        file(assets.join("Alpha/a_first.txt"));
+        file(assets.join("Beta/Two/deep/er/still/file.xml"));
+        std::fs::create_dir_all(assets.join("Beta/Empty")).unwrap();
+        file(away.join("Moved/Three/moved.bin"));
+        file(away.join("Single/Four/single.bin"));
+        std::fs::create_dir_all(away.join("Gone")).unwrap();
+
+        let links = [
+            // a whole pack moved elsewhere, and a product folder inside a pack
+            (away.join("Single"), assets.join("Gamma")),
+            (away.join("Moved"), assets.join("Alpha/Linked")),
+            // the same folder reached twice is read twice
+            (away.join("Moved"), assets.join("Beta/Again")),
+            // loops: to itself, to the pack, to Assets, above Assets, from the linked folder back, and between two packs
+            (assets.join("Alpha/One"), assets.join("Alpha/One/self")),
+            (assets.join("Alpha"), assets.join("Alpha/One/pack")),
+            (assets.clone(), assets.join("Beta/Two/assets")),
+            (root.clone(), assets.join("Beta/Two/above")),
+            (assets.join("Alpha"), away.join("Moved/Three/back")),
+            (assets.join("Beta"), assets.join("Alpha/to_beta")),
+            (assets.join("Alpha"), assets.join("Beta/to_alpha")),
+            (assets.clone(), assets.join("Delta")),
+            (away.join("Gone"), assets.join("Alpha/broken")),
+        ];
+        let made: Vec<bool> = links.iter().map(|(t, l)| link_folder(t, l)).collect();
+        std::fs::remove_dir(away.join("Gone")).unwrap();
+        #[cfg(windows)]
+        let _ = std::os::windows::fs::symlink_file(away.join("Single/Four/single.bin"), assets.join("Beta/linked_file.bin"));
+
+        let mut children: Vec<PathBuf> = std::fs::read_dir(&assets).unwrap().flatten().map(|e| e.path()).collect();
+        children.sort();
+        let mut files = 0;
+        let same: Vec<(PathBuf, String, String)> = children
+            .iter()
+            .map(|c| {
+                let new = collect_keys(&assets, c);
+                files += new.entries.len();
+                (c.clone(), format!("{new:?}"), format!("{:?}", with_walkdir(&assets, c)))
+            })
+            .collect();
+        let index = AssetIndex::scan(&assets).unwrap();
+
+        // the links first, so removing the tree cannot reach through them
+        for (_, l) in links.iter().rev() {
+            let _ = std::fs::remove_dir(l);
+        }
+        let _ = std::fs::remove_dir_all(&root);
+
+        assert!(made.iter().all(|m| *m), "a link could not be made: {made:?}");
+        for (child, new, old) in same {
+            assert_eq!(new, old, "{}", child.display());
+        }
+        assert!(files > 10);
+        for key in ["Gamma\\Four\\single.bin", "Alpha\\Linked\\Three\\moved.bin", "Beta\\Again\\Three\\moved.bin", "Alpha\\to_beta\\Two\\deep\\er\\still\\file.xml"] {
+            assert!(index.contains_exact(key), "{key}");
+        }
+    }
 }
 
 #[cfg(test)]
