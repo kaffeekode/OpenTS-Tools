@@ -10,6 +10,7 @@
 - The chosen RailWorks folder and language were forgotten at every restart, also after an update. Please set them once more
 - Saving in the consist builder removed data from saved consists you had not changed
 - Saving in the consist builder could delete saved consists: without loading first, or after "Save as Named Consist"
+- Saved consists now load by themselves when the section is opened
 
 ## 2026.12.25
 

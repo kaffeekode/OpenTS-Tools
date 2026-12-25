@@ -10,6 +10,7 @@
 - Der gewählte RailWorks-Ordner und die Sprache gingen bei jedem Neustart verloren, auch nach einem Update. Bitte einmal neu einstellen
 - Speichern beim Consist-Bauen entfernte Daten aus gespeicherten Consists, die nicht geändert wurden
 - Speichern beim Consist-Bauen konnte gespeicherte Consists löschen: ohne vorheriges Laden oder nach "Save as Named Consist"
+- Gespeicherte Consists werden beim Öffnen des Bereichs von selbst geladen
 
 ## 2026.12.25
 

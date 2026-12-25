@@ -21,6 +21,8 @@ struct State {
     ts_dir: String,
     /// The loaded `ConsistTemplates.bin`; without it nothing can be added or saved.
     lib: Option<cb::Library>,
+    /// Install the list was loaded from on its own, so that a failed load is not repeated every frame.
+    tried: Option<PathBuf>,
     sel: Option<usize>,
     grid_sel: Vec<bool>,
     new_name: String,
@@ -92,7 +94,7 @@ impl App {
 
 /// Why "Save", "Add new" and "Generate" are off.
 fn load_first() -> String {
-    tr("Zuerst „Laden“ klicken. Sonst würden beim Speichern die Consists fehlen, die schon in der Datei stehen.")
+    tr("Die gespeicherten Consists sind nicht geladen. „Laden“ versucht es erneut.")
 }
 
 /// Returns whether the asset index is wanted but not built yet.
@@ -104,9 +106,11 @@ fn saved_part(ui: &mut egui::Ui, s: &mut State, rw: &std::path::Path, index: Opt
         s.sel = None;
         s.grid_sel.clear();
     }
-    let loaded = s.lib.is_some();
+    // load on opening, so that nothing has to be clicked before adding or saving
+    let auto = s.lib.is_none() && s.tried.as_deref() != Some(rw) && serz.is_file();
     ui.horizontal(|ui| {
-        if ui.button(tr("Laden")).clicked() {
+        if ui.button(tr("Laden")).clicked() || auto {
+            s.tried = Some(rw.to_path_buf());
             s.sel = None;
             s.grid_sel.clear();
             match cb::Library::load(rw, serz, work) {
@@ -121,7 +125,7 @@ fn saved_part(ui: &mut egui::Ui, s: &mut State, rw: &std::path::Path, index: Opt
                 }
             }
         }
-        if ui.add_enabled(loaded, egui::Button::new(tr("Speichern"))).on_disabled_hover_text(load_first()).clicked() {
+        if ui.add_enabled(s.lib.is_some(), egui::Button::new(tr("Speichern"))).on_disabled_hover_text(load_first()).clicked() {
             if let Some(lib) = s.lib.as_mut() {
                 s.msg = match lib.save(serz, work) {
                     Ok(true) => {
@@ -134,7 +138,7 @@ fn saved_part(ui: &mut egui::Ui, s: &mut State, rw: &std::path::Path, index: Opt
             }
         }
         ui.text_edit_singleline(&mut s.new_name);
-        if ui.add_enabled(loaded, egui::Button::new(texts::ADD_NEW)).on_disabled_hover_text(load_first()).clicked() && !s.new_name.trim().is_empty() {
+        if ui.add_enabled(s.lib.is_some(), egui::Button::new(texts::ADD_NEW)).on_disabled_hover_text(load_first()).clicked() && !s.new_name.trim().is_empty() {
             if let Some(lib) = s.lib.as_mut() {
                 let mut rng = Rng::from_time();
                 let c = SavedConsist { id: rng.next_id(), name: s.new_name.trim().to_string(), key: rng.guid(), entries: Vec::new() };
