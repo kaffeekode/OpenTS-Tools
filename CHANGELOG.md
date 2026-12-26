@@ -6,6 +6,7 @@
 - Train sets under Rolling stock: save your own vehicle sequences with a name and assign routes; all installed consists are listed there by themselves, editing one makes your own copy
 - Put a train set into a scenario: replace selected vehicles, a whole train or several trains, with a before/after preview; sets standing in a train get a violet frame
 - Right-click a train or selected vehicles in a scenario to save them as a train set
+- "Replace with a train set" suggests up to five fitting train sets at the top of the list
 - The first choice of providers now lets you pick single packages of a provider
 
 ### Fixed

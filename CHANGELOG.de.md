@@ -6,6 +6,7 @@
 - Verbände unter Rollmaterial: eigene Fahrzeugfolgen mit Namen speichern und Strecken zuordnen; alle installierten Consists stehen dort von selbst zur Auswahl, beim Bearbeiten entsteht eine eigene Kopie
 - Verbände ins Szenario einsetzen: ausgewählte Fahrzeuge, ganze oder mehrere Züge ersetzen, mit Vorschau vorher/nachher; bekannte Verbände im Zug sind lila umrandet
 - Per Rechtsklick auf einen Zug oder ausgewählte Fahrzeuge im Szenario lässt sich daraus ein Zugverband speichern
+- „Durch Verband ersetzen“ schlägt oben in der Liste bis zu fünf passende Verbände vor
 - Bei der ersten Anbieterwahl lassen sich jetzt auch einzelne Pakete eines Anbieters wählen
 
 ### Behoben

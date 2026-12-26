@@ -15,13 +15,13 @@ use std::sync::atomic::{AtomicU64, Ordering};
 use std::time::{Instant, SystemTime};
 use ts_core::assets::normalize;
 use ts_core::installed_sets::InstalledSet;
-use ts_core::scenario_consists::{ScenarioConsist, VehicleKind};
+use ts_core::scenario_consists::{ScenarioConsist, ScenarioVehicle, VehicleKind};
 use ts_core::scenario_details::{OrderKind, ScenarioExtras};
 use ts_core::scenario_marks::TrainOp;
 use ts_core::set_replace::{self as sr, AffectedOrders, Found, Matcher, Outcome, Part, Place, Shown, Skip};
 use ts_core::swap_plan::PendingSwaps;
 use ts_core::train_sets::{self as sets, TrainSet, TrainSetList};
-use ts_core::vehicle_cache::VehicleCache;
+use ts_core::vehicle_cache::{VehicleCache, VehicleClass};
 use ts_core::vehicle_swap::{self as vs, NewVehicle};
 
 /// Frame and name of a set that stands in a train.
@@ -39,6 +39,8 @@ pub(crate) enum Mode {
 /// The group a set is listed under.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum Group {
+    /// The best fitting ones for what is replaced, above the whole list.
+    Suggested,
     /// Own sets of this route and of all routes.
     Here,
     /// Own sets of other routes.
@@ -80,6 +82,82 @@ impl Lib {
     }
 }
 
+/// Most suggestions shown.
+const SUGGESTIONS: usize = 5;
+
+/// What kind of train a chain of vehicles is.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum TrainType {
+    Loco,
+    Unit,
+    Wagons,
+}
+
+/// `None` when it cannot be told: a vehicle of unknown kind, or powered vehicles that are neither locomotive nor unit.
+fn train_type(vehicles: impl Iterator<Item = Option<(VehicleKind, VehicleClass)>>) -> Option<TrainType> {
+    let (mut unit, mut engine, mut loco) = (false, false, false);
+    for v in vehicles {
+        let (kind, class) = v?;
+        let kind = if kind == VehicleKind::Unknown { class.kind() } else { kind };
+        if kind == VehicleKind::Unknown {
+            return None;
+        }
+        unit |= matches!(class, VehicleClass::Emu | VehicleClass::Dmu);
+        engine |= kind == VehicleKind::Engine;
+        loco |= matches!(class, VehicleClass::ElectricLoco | VehicleClass::DieselLoco | VehicleClass::SteamLoco);
+    }
+    match (unit, engine, loco) {
+        (true, ..) => Some(TrainType::Unit),
+        (_, false, _) => Some(TrainType::Wagons),
+        (_, true, true) => Some(TrainType::Loco),
+        _ => None,
+    }
+}
+
+/// The sets that fit `target` best: of the same type and usable, the closest number of vehicles first, otherwise in
+/// the order of the list. The sequence that already stands there and repeats of one sequence are left out.
+fn suggest(list: &[TrainSet], target: &[Vehicle], wanted: TrainType, type_of: impl Fn(&TrainSet) -> Option<TrainType>, usable: impl Fn(&TrainSet) -> bool) -> Vec<usize> {
+    let mut order: Vec<usize> = (0..list.len()).collect();
+    order.sort_by_key(|&i| list[i].vehicles.len().abs_diff(target.len()));
+    let mut taken: Vec<Vec<Vehicle>> = vec![target.to_vec()];
+    let mut out = Vec::new();
+    for i in order {
+        let s = &list[i];
+        if out.len() == SUGGESTIONS {
+            break;
+        }
+        if s.vehicles.is_empty() || type_of(s) != Some(wanted) || !usable(s) {
+            continue;
+        }
+        let chain: Vec<Vehicle> = s.vehicles.iter().map(|v| v.vehicle.clone()).collect();
+        if taken.iter().any(|t| t.len() == chain.len() && !sets::occurrences_either_way(t, &chain).is_empty()) {
+            continue;
+        }
+        taken.push(chain);
+        out.push(i);
+    }
+    out
+}
+
+/// The vehicles a set is suggested for: the selected ones or the whole train it was opened from.
+fn suggestion_target<'a>(w: &Win, file: &'a [ScenarioConsist]) -> Vec<&'a ScenarioVehicle> {
+    let Some(c) = file.iter().find(|c| Some(c.index) == w.consist) else { return Vec::new() };
+    let selection = w.mode == Mode::Selection || (w.mode == Mode::Many && w.sequence);
+    if selection && !side_by_side(&w.selection) {
+        return Vec::new();
+    }
+    c.vehicles.iter().filter(|v| !selection || w.selection.contains(&v.pos)).collect()
+}
+
+/// What the suggestions were worked out for: reading of the sets, vehicle cache, asset index, vehicles.
+#[derive(PartialEq)]
+struct SuggestKey {
+    version: u64,
+    cache: u64,
+    index: usize,
+    target: Vec<(Vehicle, VehicleKind)>,
+}
+
 /// What the preview was made for.
 #[derive(Clone, PartialEq)]
 struct PreviewKey {
@@ -114,6 +192,9 @@ struct Win {
     query: String,
     /// The list for the query and the reading of the sets: `Err` = a heading, else an index of the sets.
     rows: Option<((String, u64), Vec<Result<usize, Group>>)>,
+    suggestions: Option<(SuggestKey, Vec<usize>)>,
+    /// Rows of the suggestions above the list, as last drawn.
+    suggested_rows: usize,
     cursor: Option<usize>,
     chosen: Option<String>,
     turn: bool,
@@ -477,6 +558,8 @@ impl App {
                 ticks_set: false,
                 query: String::new(),
                 rows: None,
+                suggestions: None,
+                suggested_rows: 0,
                 cursor: None,
                 chosen: None,
                 turn: false,
@@ -556,9 +639,38 @@ impl App {
                 rows.push(Ok(i));
             }
             w.cursor = rows.iter().position(|r| r.is_ok());
+            w.suggested_rows = 0;
             w.rows = Some(((w.query.clone(), lib.version), rows));
         }
-        let rows = w.rows.as_ref().map(|r| r.1.clone()).unwrap_or_default();
+        // suggestions above the list while nothing is searched for, worked out again only when their key changes
+        let target = suggestion_target(w, &file);
+        let key = SuggestKey {
+            version: lib.version,
+            cache: self.vehicle_generation(),
+            index: index.as_ref().map_or(0, |i| Arc::as_ptr(i) as usize),
+            target: target.iter().map(|v| (Vehicle { blueprint: v.blueprint.clone(), flipped: v.flipped }, v.kind)).collect(),
+        };
+        if w.suggestions.as_ref().is_none_or(|s| s.0 != key) {
+            let cached = |bp: &BlueprintRef| cache.find(bp).map(|c| (c.kind, c.class));
+            let wanted = train_type(key.target.iter().map(|(v, kind)| Some((*kind, cached(&v.blueprint).map_or(VehicleClass::Unknown, |c| c.1))))).filter(|_| !key.target.is_empty());
+            let chain: Vec<Vehicle> = key.target.iter().map(|t| t.0.clone()).collect();
+            let found = wanted.map_or_else(Vec::new, |wanted| suggest(&lib.list.sets, &chain, wanted, |s| train_type(s.vehicles.iter().map(|v| cached(&v.blueprint))), installed));
+            w.suggestions = Some((key, found));
+        }
+        let mut rows = w.rows.as_ref().map(|r| r.1.clone()).unwrap_or_default();
+        let suggested: &[usize] = w.suggestions.as_ref().filter(|_| w.query.trim().is_empty()).map_or(&[], |s| &s.1);
+        let (listed, above) = (rows.iter().filter(|r| r.is_ok()).count(), if suggested.is_empty() { 0 } else { suggested.len() + 1 });
+        if above > 0 {
+            rows.splice(0..0, std::iter::once(Err(Group::Suggested)).chain(suggested.iter().map(|&i| Ok(i))));
+        }
+        // the highlighted row stays the same one of the list when the suggestions come, change or go
+        if above != w.suggested_rows {
+            let before = std::mem::replace(&mut w.suggested_rows, above);
+            w.cursor = match w.cursor {
+                Some(c) if c >= before => Some(c - before + above),
+                _ => rows.iter().skip(above).position(|r| r.is_ok()).map(|c| c + above),
+            };
+        }
         let sequence = selected_sequence(&pending, w, &file);
         if sequence.is_none() {
             w.sequence = false;
@@ -693,7 +805,7 @@ impl App {
                             w.cursor = Some(at as usize);
                         }
                     }
-                    ui.label(RichText::new(tf("{} passend", &[&rows.iter().filter(|r| r.is_ok()).count()])).color(MUTED).size(12.0));
+                    ui.label(RichText::new(tf("{} passend", &[&listed])).color(MUTED).size(12.0));
                     if let Some(e) = &lib.error {
                         ui.label(RichText::new(tf("Verbände nicht lesbar: {}", &[e])).color(BAD));
                     } else if lib.list.sets.is_empty() {
@@ -713,6 +825,7 @@ impl App {
                             let i = match rows[at] {
                                 Err(group) => {
                                     let text = match group {
+                                        Group::Suggested => tr("Vorschläge"),
                                         Group::Here => tr("Für diese Strecke"),
                                         Group::Other => tr("Andere Strecken"),
                                         Group::Installed => tr("Installierte Consists"),
@@ -897,7 +1010,6 @@ pub(crate) fn name_chips(ui: &mut egui::Ui, standing: &Standing) -> Option<Vec<u
 #[cfg(test)]
 mod tests {
     use super::*;
-    use ts_core::scenario_consists::ScenarioVehicle;
     use ts_core::scenario_details::VehicleDetails;
     use ts_core::swap_plan::Origin;
     use ts_core::vehicle_swap::Target;
@@ -969,6 +1081,33 @@ mod tests {
             });
         });
         assert_eq!(get(&gone, None), Err(NoSet::Locked));
+    }
+
+    #[test]
+    fn the_train_type_is_only_told_when_it_is_sure() {
+        use VehicleClass as C;
+        use VehicleKind as K;
+        let of = |v: &[(K, C)]| train_type(v.iter().map(|x| Some(*x)));
+        let wagon = (K::Wagon, C::PassengerCoach);
+        assert_eq!(of(&[(K::Engine, C::ElectricLoco), wagon]), Some(TrainType::Loco));
+        assert_eq!(of(&[(K::Engine, C::Emu), wagon]), Some(TrainType::Unit));
+        assert_eq!(of(&[wagon, (K::Unknown, C::FreightWagon)]), Some(TrainType::Wagons));
+        assert_eq!(of(&[(K::Engine, C::Unknown), wagon]), None);
+        assert_eq!(of(&[(K::Unknown, C::Unknown), wagon]), None);
+        assert_eq!(train_type([Some(wagon), None].into_iter()), None);
+    }
+
+    #[test]
+    fn suggestions_are_usable_of_the_type_and_closest_in_length() {
+        let vehicle = |id: &str| Vehicle { blueprint: BlueprintRef { provider: "P".into(), product: "Q".into(), id: id.into() }, flipped: false };
+        let set = |ids: &[&str]| TrainSet { id: ids.concat(), name: ids.concat(), routes: Vec::new(), vehicles: ids.iter().map(|i| vehicle(i).into()).collect(), extra: Default::default() };
+        // the standing sequence, one too long, a repeat, another type, not usable, and more of the right length
+        let list = [set(&["a", "b"]), set(&["c", "d", "e", "f"]), set(&["c", "d"]), set(&["c", "d"]), set(&["x", "y"]), set(&["u", "v"]), set(&["e", "f", "g"]), set(&["g", "h"]), set(&["i", "j"]), set(&["k", "l"]), set(&["m", "n"])];
+        let type_of = |s: &TrainSet| Some(if s.id == "xy" { TrainType::Wagons } else { TrainType::Loco });
+        let found = suggest(&list, &[vehicle("a"), vehicle("b")], TrainType::Loco, type_of, |s| s.id != "uv");
+        assert_eq!(found, [2, 7, 8, 9, 10]);
+        let found = suggest(&list[..7], &[vehicle("a"), vehicle("b")], TrainType::Loco, type_of, |s| s.id != "uv");
+        assert_eq!(found, [2, 6, 1]);
     }
 
     #[test]
