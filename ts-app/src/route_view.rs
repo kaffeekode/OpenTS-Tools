@@ -338,19 +338,22 @@ impl App {
             &tf("Strecke · {} fehlend", &[&d.route_missing.len()]),
             &tr("Gleise, Gebäude, Scenery und Netz der Strecke selbst. Ersetzen und Entfernen wirken auf Scenery-Items in losen Tiles."),
             |ui| {
-                ui.horizontal(|ui| {
-                    ui.label(tr("Ersatz-Asset:"));
-                    ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                        crate::bp_pick::button(ui, self.index.as_ref(), crate::bp_pick::Kind::Object(&PathBuf::from(self.railworks.trim()).join("Assets")), true, &mut self.subst_to);
-                        ui.add(
-                            egui::TextEdit::singleline(&mut self.subst_to)
-                                .hint_text(tr(r"Provider\Product\Pfad\Objekt.xml"))
-                                .desired_width(f32::INFINITY)
-                                .margin(Margin::symmetric(8, 6)),
-                        );
+                // The replacement field only serves the rows below: without missing assets it has no use.
+                if !d.route_missing.is_empty() {
+                    ui.horizontal(|ui| {
+                        ui.label(tr("Ersatz-Asset:"));
+                        ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                            crate::bp_pick::button(ui, self.index.as_ref(), crate::bp_pick::Kind::Object(&PathBuf::from(self.railworks.trim()).join("Assets")), true, &mut self.subst_to);
+                            ui.add(
+                                egui::TextEdit::singleline(&mut self.subst_to)
+                                    .hint_text(tr(r"Provider\Product\Pfad\Objekt.xml"))
+                                    .desired_width(f32::INFINITY)
+                                    .margin(Margin::symmetric(8, 6)),
+                            );
+                        });
                     });
-                });
-                ui.add_space(4.0);
+                    ui.add_space(4.0);
+                }
                 if d.route_missing.is_empty() {
                     ui.colored_label(OK, tr("✓ Keine fehlenden Strecken-Assets."));
                 }
