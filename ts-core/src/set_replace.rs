@@ -154,16 +154,57 @@ impl Ties {
 
     /// The refusal for `numbers`, with the orders that name them.
     fn broken(&self, numbers: BTreeSet<String>) -> Skip {
+        Skip::Orders(self.naming(numbers, &BTreeSet::new()))
+    }
+
+    /// The orders naming `numbers`, without those of the trains `without`.
+    fn naming(&self, numbers: BTreeSet<String>, without: &BTreeSet<usize>) -> AffectedOrders {
         let orders = self
             .orders
             .iter()
+            .filter(|o| !without.contains(&o.consist))
             .filter_map(|o| {
                 let named: Vec<String> = o.numbers.iter().filter(|n| numbers.contains(*n)).cloned().collect();
                 (!named.is_empty()).then(|| WorkOrder { numbers: named, ..o.clone() })
             })
             .collect();
-        Skip::Orders(AffectedOrders { numbers: numbers.into_iter().collect(), orders })
+        AffectedOrders { numbers: numbers.into_iter().collect(), orders }
     }
+}
+
+/// The driver instructions of `xml` (the scenario as read) that the marks `p` would break: they name a vehicle that is
+/// deleted (alone or with its train) or becomes another kind of vehicle. A new vehicle whose kind is not known counts
+/// as another kind. Orders of trains that are deleted or replaced themselves go with them and are not listed.
+pub fn broken_orders(p: &PendingSwaps, xml: &str) -> Option<AffectedOrders> {
+    let marks = p.scenario();
+    // only values of the scenario marked: no need to read the text at all
+    if p.vehicles() == 0 && marks.gone.is_empty() && marks.ops.is_empty() {
+        return None;
+    }
+    let ties = Ties::read(xml);
+    if ties.ordered.is_empty() {
+        return None;
+    }
+    let trains = parse_scenario_consists(xml);
+    let going: BTreeSet<usize> = trains.iter().map(|c| c.index).filter(|c| marks.gone.get(c) == Some(&false) || marks.replacement(*c).is_some()).collect();
+    let mut lost = BTreeSet::new();
+    for c in &trains {
+        for v in c.vehicles.iter().filter(|v| ties.ordered.contains(&v.number)) {
+            let other_kind = p.get(c.index, v.pos).is_some_and(|a| {
+                let kind = p.incoming_kind(&a.new);
+                normalize(&a.new.path()) != normalize(&v.blueprint.path()) && (kind == VehicleKind::Unknown || kind != v.kind)
+            });
+            if going.contains(&c.index) || p.is_deleted(c.index, v.pos) || other_kind {
+                lost.insert(v.number.clone());
+            }
+        }
+    }
+    // a number only the going trains' own orders name is missed by nobody
+    lost.retain(|n| {
+        let mut naming = ties.orders.iter().filter(|o| o.numbers.contains(n)).peekable();
+        naming.peek().is_none() || naming.any(|o| !going.contains(&o.consist))
+    });
+    (!lost.is_empty()).then(|| ties.naming(lost, &going))
 }
 
 /// Which part goes onto which place of a range: pairs (part, place), both ascending. A part without a place is inserted
@@ -868,5 +909,117 @@ mod tests {
         let row = |n: usize| vec![Some(Vehicle { blueprint: bp("a"), flipped: false }); n];
         assert_eq!(Matcher::new(&pair).find(&row(2)).len(), 1);
         assert!(Matcher::new(&pair).find(&row(5)).is_empty());
+    }
+
+    fn order(place: &str, numbers: &[u32]) -> String {
+        let list: String = numbers.iter().map(|n| format!("<e d:type=\"cDeltaString\">{n}</e>")).collect();
+        format!("<cDriverInstructionTarget><DisplayName>{place}</DisplayName><Operation>AddToBack</Operation><DueTime>600</DueTime><RailVehicleNumber>{list}</RailVehicleNumber></cDriverInstructionTarget>")
+    }
+
+    /// Train 1 (numbers 100..) is ordered to pick up wagons 200 and 300 of the loose trains 2 and 3; train 2 names its
+    /// own wagon 201 as well.
+    fn with_orders() -> (String, Vec<ScenarioConsist>) {
+        let one = train(1, Some(true), 0, &[("loco.xml", 0), ("a.xml", 0)]).replace("</cDriver>", &format!("{}{}</cDriver>", order("Musterhof", &[200]), order("Beispielweiler", &[300])));
+        let two = train(2, Some(false), 0, &[("a.xml", 0), ("a.xml", 0)]).replace("</cDriver>", &format!("{}</cDriver>", order("Probstadt", &[201])));
+        scenario(&[one, two, train(3, None, 0, &[("a.xml", 0)])])
+    }
+
+    fn target(file: &[ScenarioConsist], consist: usize, pos: usize) -> Target {
+        let v = &file[consist - 1].vehicles[pos - 1];
+        Target { consist, pos, flipped: v.flipped, old: v.blueprint.clone() }
+    }
+
+    fn numbers(p: &PendingSwaps, xml: &str) -> Vec<String> {
+        broken_orders(p, xml).map_or_else(Vec::new, |x| x.numbers)
+    }
+
+    #[test]
+    fn deleting_a_named_vehicle_is_told_with_its_order() {
+        let (xml, file) = with_orders();
+        let mut p = PendingSwaps::default();
+        p.delete(&[(1, 2, bp("a.xml"))]);
+        assert_eq!(broken_orders(&p, &xml), None, "nobody names 101");
+        p.delete(&[(2, 1, bp("a.xml"))]);
+        let lost = broken_orders(&p, &xml).unwrap();
+        assert_eq!(lost.numbers, ["200"]);
+        assert_eq!(lost.orders.iter().map(|o| (o.consist, o.place.as_str(), o.numbers.clone())).collect::<Vec<_>>(), [(1, "Musterhof", vec!["200".to_string()])]);
+        assert!(p.undo_last());
+        assert_eq!(broken_orders(&p, &xml), None);
+        assert_eq!(file.len(), 3);
+    }
+
+    #[test]
+    fn another_or_unknown_kind_is_told_the_same_kind_is_not() {
+        let (xml, file) = with_orders();
+        // all equal wagons of the scenario at once
+        let all: Vec<Target> = [(1, 2), (2, 1), (2, 2), (3, 1)].iter().map(|x| target(&file, x.0, x.1)).collect();
+        for (kind, want) in [(Some(VehicleKind::Wagon), vec![]), (Some(VehicleKind::Engine), vec!["200", "201", "300"]), (Some(VehicleKind::Tender), vec!["200", "201", "300"]), (None, vec!["200", "201", "300"])] {
+            let mut p = PendingSwaps::default();
+            if let Some(kind) = kind {
+                p.know(&bp("z.xml"), kind);
+            }
+            p.assign(&all, &bp("z.xml"), Origin::Manual);
+            assert_eq!(numbers(&p, &xml), want, "{kind:?}");
+        }
+    }
+
+    #[test]
+    fn marked_properties_alone_break_no_orders() {
+        let (xml, _) = with_orders();
+        let mut p = PendingSwaps::default();
+        p.change(None, |m| m.props.author = Some("Nobody".into()));
+        assert_eq!(broken_orders(&p, &xml), None);
+    }
+
+    #[test]
+    fn orders_of_a_deleted_train_go_with_it() {
+        let (xml, _) = with_orders();
+        let mut p = PendingSwaps::default();
+        // the train with the orders for 200 and 300 goes: they miss nothing any more
+        p.change(None, |m| {
+            m.gone.insert(1, false);
+        });
+        assert_eq!(broken_orders(&p, &xml), None);
+        // train 2 goes: 200 is missed by train 1, its own order for 201 goes with it
+        let mut p = PendingSwaps::default();
+        p.change(None, |m| {
+            m.gone.insert(2, false);
+        });
+        assert_eq!(numbers(&p, &xml), ["200"]);
+    }
+
+    #[test]
+    fn picking_the_own_blueprint_takes_only_a_repaint_off() {
+        let skin = "<ReskinBlueprintID><iBlueprintLibrary-cAbsoluteBlueprintID><BlueprintSetID><iBlueprintLibrary-cBlueprintSetID><Provider>R</Provider><Product>S</Product></iBlueprintLibrary-cBlueprintSetID></BlueprintSetID><BlueprintID>skin.xml</BlueprintID></iBlueprintLibrary-cAbsoluteBlueprintID></ReskinBlueprintID>";
+        let painted = entity("a.xml", 100, 0).replace("<ReskinBlueprintID/>", skin);
+        let plain = entity("a.xml", 101, 0);
+        let (xml, file) = scenario(&[format!("<Record><cConsist d:id=\"1\"><RailVehicles>{painted}{plain}</RailVehicles><Driver><d:nil/></Driver></cConsist></Record>")]);
+        let both = [target(&file, 1, 1), target(&file, 1, 2)];
+        let repainted = BTreeSet::from([(1, 1)]);
+        let mut p = PendingSwaps::default();
+        assert_eq!(p.pick(&both, &bp("a.xml"), &repainted), 1);
+        assert!(p.get(1, 1).is_some() && p.get(1, 2).is_none());
+        assert_eq!(p.step_count(), 1);
+        assert_eq!(broken_orders(&p, &xml), None);
+        let out = p.dry_run(&xml, None).unwrap();
+        assert!(!out.contains("skin.xml"));
+        assert_eq!(parse_scenario_consists(&out), file, "only the repaint goes");
+        // another repaint of the same vehicle arrives
+        let info = crate::swap_fixup::BlueprintInfo { kind: Some(VehicleKind::Wagon), reskin_of: Some(bp("a.xml")), ..Default::default() };
+        let other = crate::vehicle_swap::NewVehicle { blueprint: bp("skin2.xml"), name: None, mass: None, info: Some(info) };
+        let mut p = PendingSwaps::default();
+        assert_eq!(p.pick(&both[..1], &other.blueprint, &repainted), 1);
+        let out = crate::vehicle_swap::swap_vehicles(&xml, &p.jobs()[0].0, &other, true).xml;
+        assert!(out.contains("<BlueprintID>skin2.xml</BlueprintID>") && !out.contains(">skin.xml<"));
+        assert_eq!(parse_scenario_consists(&out)[0].vehicles[0].blueprint, bp("a.xml"));
+    }
+
+    #[test]
+    fn swap_rules_tell_the_orders_they_break_and_keep_repaints_of_equal_rules() {
+        let (xml, file) = with_orders();
+        let rule = |new: &str| crate::swap_rules::Rule { old: bp("a.xml"), new: bp(new) };
+        assert_eq!(crate::swap_rules::broken_orders(&xml, &[rule("z.xml")], &[VehicleKind::Wagon]), None);
+        assert_eq!(crate::swap_rules::broken_orders(&xml, &[rule("z.xml")], &[VehicleKind::Engine]).unwrap().numbers, ["200", "201", "300"]);
+        assert!(crate::swap_rules::rule_targets(&file, &[rule("a.xml")])[0].is_empty());
     }
 }

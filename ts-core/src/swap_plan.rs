@@ -157,6 +157,17 @@ impl PendingSwaps {
         self.assign_all(&[(vec![target.clone()], new.clone(), Origin::Manual)], true)
     }
 
+    /// The user picks `new` for `targets` (one undo step). A repainted vehicle (`repainted`: consist, position) that
+    /// gets its own blueprint is written again, which takes the repaint off; any other vehicle that gets the blueprint
+    /// it has stays as it is.
+    pub fn pick(&mut self, targets: &[Target], new: &BlueprintRef, repainted: &BTreeSet<(usize, usize)>) -> usize {
+        let (plain, rest): (Vec<Target>, Vec<Target>) = targets.iter().cloned().partition(|t| repainted.contains(&(t.consist, t.pos)));
+        let from = self.steps.len();
+        let n = self.assign_all(&[(plain, new.clone(), Origin::Manual)], true) + self.assign_all(&[(rest, new.clone(), Origin::Manual)], false);
+        self.merge_steps(from);
+        n
+    }
+
     fn assign_all(&mut self, items: &[(Vec<Target>, BlueprintRef, Origin)], keep_same: bool) -> usize {
         let mut step = Step::default();
         let mut touched: BTreeSet<Key> = BTreeSet::new();
@@ -395,6 +406,11 @@ impl PendingSwaps {
     /// Notes what kind a vehicle is that is to come in.
     pub fn know(&mut self, blueprint: &BlueprintRef, kind: VehicleKind) {
         self.kinds.insert(normalize(&blueprint.path()), kind);
+    }
+
+    /// The noted kind of a vehicle that is to come in; `Unknown` when none was noted.
+    pub fn incoming_kind(&self, blueprint: &BlueprintRef) -> VehicleKind {
+        self.kinds.get(&normalize(&blueprint.path())).copied().unwrap_or_default()
     }
 
     /// A vehicle as far as the dry run knows it: its blueprint and, where noted, its kind.

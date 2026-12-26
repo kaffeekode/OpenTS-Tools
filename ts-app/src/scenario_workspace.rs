@@ -13,7 +13,7 @@ use crate::i18n::{tf, tr};
 use crate::scenario_editor_consists::{blueprint_stem, consist_title, Train};
 use crate::scenario_editor_view::{Dialog, Section};
 use crate::scenario_list_view::{msg_bar_height, msg_bar_with, Page, ScenUi};
-use crate::scenario_pending::{save_controls, Leave, PendingUi};
+use crate::scenario_pending::{orders_warning, save_controls, Leave, PendingUi};
 use crate::theme::{self, *};
 use crate::vehicle_tiles::{group_runs, should_group, tiles_per_row, Tile, TileSub};
 use eframe::egui::{pos2, vec2, Align, Key, KeyboardShortcut, Layout, Modifiers, Rect, Sense, UiBuilder};
@@ -302,6 +302,16 @@ fn train_note(m: &ts_core::scenario_marks::ScenarioMarks, file: &[ScenarioConsis
     out.join(", ")
 }
 
+/// Those of `targets` that carry a repaint.
+pub(crate) fn repainted(extras: &ts_core::scenario_details::ScenarioExtras, targets: &[Target]) -> BTreeSet<(usize, usize)> {
+    targets.iter().map(|t| (t.consist, t.pos)).filter(|k| reskin_of(extras, *k).is_some()).collect()
+}
+
+/// The repaint vehicle (consist, position) carries in the file.
+fn reskin_of(extras: &ts_core::scenario_details::ScenarioExtras, key: (usize, usize)) -> Option<&BlueprintRef> {
+    extras.vehicles.get(&key).and_then(|d| d.reskin.as_ref()).filter(|r| !r.id.is_empty())
+}
+
 /// Whether a new vehicle can be a driven one, as far as its class tells before it is written.
 /// The vehicles of `blueprint` a replacement in the whole scenario changes: not those of replaced or deleted trains and
 /// not the deleted ones (unless all are deleted: then the replacement brings them back).
@@ -471,6 +481,15 @@ impl App {
             bottom -= height + GAP;
             r
         });
+        // above it, as long as the marks would break driver instructions: which ones (saving stays possible)
+        st.ed.ws.pend.check_orders(&st.ed.extras.xml);
+        let warning = st.ed.ws.pend.broken_orders().map(|lost| orders_warning(lost, st.ed.consists.as_deref().unwrap_or_default()));
+        let warn_rect = warning.as_ref().map(|w| {
+            let height = (ui.painter().layout(w.clone(), egui::FontId::proportional(12.5), WARN, full.width() - 24.0).size().y + 16.0).min(110.0);
+            let r = Rect::from_min_max(pos2(full.left(), bottom - height), pos2(full.right(), bottom));
+            bottom -= height + GAP;
+            r
+        });
         let body = Rect::from_min_max(pos2(full.left(), header.bottom() + GAP), pos2(full.right(), bottom));
         let mut act = None;
         if st.ed.section == Section::Vehicles {
@@ -491,6 +510,13 @@ impl App {
             #[cfg(not(feature = "dev"))]
             self.properties_tab(&mut p, &mut st, folder, &sc);
             }
+        }
+        if let (Some(r), Some(w)) = (warn_rect, &warning) {
+            ui.painter().rect_filled(r, 8.0, WARN.gamma_multiply(0.12));
+            let mut f = ui.new_child(UiBuilder::new().max_rect(r.shrink2(vec2(12.0, 8.0))).layout(Layout::top_down(Align::Min)));
+            egui::ScrollArea::vertical().id_salt("ws_orders_warning").auto_shrink([false, false]).show(&mut f, |ui| {
+                ui.label(RichText::new(w).color(WARN).size(12.5));
+            });
         }
         if let Some(r) = msg_rect {
             let mut f = ui.new_child(UiBuilder::new().max_rect(r).layout(Layout::top_down(Align::Min)));
@@ -1468,7 +1494,11 @@ impl App {
                 let class = cache.find(&v.blueprint).map(|x| x.class).unwrap_or_else(|| vc::guess_class(&v.blueprint));
                 let top = if vs_.len() > 1 { span_label(v.pos, last.pos) } else { format!("{} · {}", v.pos, class_word(class, v.kind)) };
                 let mut tooltip = vec![full_path(&v.blueprint)];
-                if let Some(new) = &mark {
+                // marked with its own blueprint: written again without the repaint
+                let unpaint = mark.as_ref().is_some_and(|new| normalize(&new.path()) == normalize(&v.blueprint.path()));
+                if let (true, Some(skin)) = (unpaint, reskin_of(&st.ed.extras, (c.index, v.pos))) {
+                    tooltip.push(tf("Lackierung wird entfernt: {}", &[&full_path(skin)]));
+                } else if let Some(new) = &mark {
                     tooltip[0] = full_path(new);
                     tooltip.push(tf("Bisher: {}", &[&full_path(&v.blueprint)]));
                 } else if let (true, Some(i)) = (bad, index.as_deref()) {
@@ -1505,7 +1535,7 @@ impl App {
                     count: (vs_.len() > 1).then_some(vs_.len()),
                     name: self.vehicle_name(&cache, &v.blueprint),
                     sub: if bad { TileSub::Missing } else { TileSub::Provider(v.blueprint.provider.clone()) },
-                    pending: if deleted || pending.is_deleted(c.index, v.pos) { Some(tr("wird gelöscht")) } else { mark.as_ref().map(|n| match &note { Some(e) => format!("{} · {e}", self.vehicle_name(&cache, n)), None => self.vehicle_name(&cache, n) }) },
+                    pending: if deleted || pending.is_deleted(c.index, v.pos) { Some(tr("wird gelöscht")) } else { mark.as_ref().map(|n| { let name = if unpaint { tr("ohne Lackierung") } else { self.vehicle_name(&cache, n) }; match &note { Some(e) => format!("{name} · {e}"), None => name } }) },
                     note,
                     missing: bad,
                     selected: vs_.iter().any(|x| st.ed.vehicles_sel.contains(&x.pos)),
@@ -1788,7 +1818,8 @@ impl App {
 
     fn ws_assign(&mut self, st: &mut ScenUi, targets: Vec<Target>, new: BlueprintRef) {
         self.know_vehicle(st, &new);
-        st.ed.ws.pend.mark(&targets, &new);
+        let repainted = repainted(&st.ed.extras, &targets);
+        st.ed.ws.pend.mark(&targets, &new, &repainted);
         if st.ed.consist_sel.is_some() {
             return;
         }

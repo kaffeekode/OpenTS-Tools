@@ -16,7 +16,7 @@
 use super::*;
 use crate::i18n::{tf, tr};
 use crate::scenario_list_view::{parse_bp, ScenUi};
-use crate::scenario_workspace::{elided, full_path, open_blueprint_folder, quiet, readable_name, scroll_into_view, step_index, Act, ReplTarget, WsScope, GAP};
+use crate::scenario_workspace::{elided, full_path, open_blueprint_folder, quiet, readable_name, repainted, scroll_into_view, step_index, Act, ReplTarget, WsScope, GAP};
 use crate::theme::*;
 use crate::vehicle_store::{checklist, effective_providers, room_below, Checklist, ProviderMode};
 use eframe::egui::{pos2, vec2, Align, Layout, Margin, Rect, Sense};
@@ -56,6 +56,8 @@ fn split_width(avail: f32) -> (f32, Option<f32>) {
 enum Row {
     /// The blueprint path typed into the search field.
     Path,
+    /// The vehicle itself without its repaint.
+    Plain,
     /// Index into the vehicle cache; `true` = the recommended one.
     Vehicle(usize, bool),
     /// Head of the other classes with their count.
@@ -64,7 +66,7 @@ enum Row {
 }
 
 /// What the rows were made for: target, search, generation of the offered cache, recent count, history generation, other classes shown.
-type RowsKey = (String, String, u64, usize, u64, bool, bool);
+type RowsKey = (String, String, u64, usize, u64, bool, bool, bool);
 
 /// State of the replacement list.
 #[derive(Default)]
@@ -119,6 +121,12 @@ fn provider_link(mode: ProviderMode) -> String {
         ProviderMode::Template => tr("Anbieter zusätzlich für dieses Szenario"),
         ProviderMode::Empty => tr("Anbieter für dieses Szenario"),
     }
+}
+
+/// Whether every word of the search is in the path or the name, as the candidate list matches (`vc::suggest`).
+fn search_matches(query: &str, bp: &BlueprintRef, name: &str) -> bool {
+    let (path, name) = (normalize(&bp.path()), name.to_lowercase());
+    query.split_whitespace().map(str::to_lowercase).all(|w| path.contains(&w) || name.contains(&w))
 }
 
 /// A full blueprint path in the search field (`Provider\Product\…\name.xml`), else `None`.
@@ -299,8 +307,12 @@ impl App {
     fn candidates(&mut self, ui: &mut egui::Ui, st: &mut ScenUi, t: &ReplTarget, scope: WsScope, want: vc::Want, source: vc::ClassSource, can_mark: bool, cache: &vc::VehicleCache, offered_gen: u64, provider_link: &str) -> Option<Act> {
         let usage = self.usage();
         let keys = st.ed.ws.keys;
+        // the list never names the vehicle itself; of a repainted one it is a choice of its own
+        let own: Vec<_> = t.targets(scope).iter().filter(|x| normalize(&x.old.path()) == t.key).cloned().collect();
+        let painted = if t.insert.is_none() && t.new_at.is_none() && !t.missing { repainted(&st.ed.extras, &own).len() } else { 0 };
+        let plain = painted > 0 && search_matches(&st.ed.ws.lib.query, &t.old, &t.name);
         let lib = &mut st.ed.ws.lib;
-        let key: RowsKey = (t.key.clone(), lib.query.clone(), offered_gen, self.recent_vehicles.len(), self.swap_history_gen, lib.same_only, t.insert.is_some());
+        let key: RowsKey = (t.key.clone(), lib.query.clone(), offered_gen, self.recent_vehicles.len(), self.swap_history_gen, lib.same_only, t.insert.is_some(), plain);
         if lib.rows_key.as_ref() != Some(&key) {
             let (main, others) = vc::suggest(cache, &t.old, want, &lib.query, None, &usage);
             let best = if lib.query.trim().is_empty() { vc::best_replacement(cache, &t.old, want, source, &usage).map(|(i, _)| i) } else { None };
@@ -309,6 +321,10 @@ impl App {
                 rows.push(Row::Path);
             } else if main.is_empty() {
                 rows.push(Row::Empty);
+            }
+            if plain {
+                rows.retain(|r| !matches!(r, Row::Empty));
+                rows.push(Row::Plain);
             }
             // "one more of these" is the common case: the vehicle itself is offered first
             if t.insert.is_some() && lib.query.trim().is_empty() {
@@ -351,7 +367,7 @@ impl App {
         }
         if moved {
             lib.by_keys = true;
-            let can: Vec<bool> = rows.iter().map(|r| matches!(r, Row::Path | Row::Vehicle(..))).collect();
+            let can: Vec<bool> = rows.iter().map(|r| matches!(r, Row::Path | Row::Plain | Row::Vehicle(..))).collect();
             lib.hl = step_index(&can, lib.hl, keys.cand_step);
         }
         let hl = lib.hl.filter(|_| searching);
@@ -374,6 +390,7 @@ impl App {
         let mut act = None;
         let row_bp = |r: &Row| match *r {
             Row::Path => typed.clone(),
+            Row::Plain => Some(t.old.clone()),
             Row::Vehicle(i, _) => Some(cache.vehicle(i).blueprint.clone()),
             _ => None,
         };
@@ -417,6 +434,18 @@ impl App {
                             let r = r.on_hover_text(RichText::new(full_path(bp)).monospace());
                             if r.clicked() && can_mark {
                                 act = Some(Act::Assign(targets.clone(), bp.clone()));
+                            }
+                        }
+                        Row::Plain => {
+                            let r = ui.interact(rect, ui.scope_id().with("ws_cand_plain"), Sense::click());
+                            let on = current.as_deref() == Some(t.key.as_str());
+                            candidate_row(ui, rect, &r, &tf("{} – ohne Lackierung (lackiert: {})", &[&t.name, &painted]), &t.old.provider, false, on, lit, line);
+                            if r.hovered() {
+                                hovered_bp = Some(t.old.clone());
+                            }
+                            let r = r.on_hover_text(tr("Dasselbe Fahrzeug, aber ohne die bisherige Lackierung (Reskin)."));
+                            if r.clicked() && can_mark {
+                                act = Some(Act::Assign(targets.clone(), t.old.clone()));
                             }
                         }
                         Row::Vehicle(i, rec) => {
@@ -624,6 +653,14 @@ fn candidate_row(ui: &egui::Ui, rect: Rect, r: &egui::Response, name: &str, prov
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn the_search_keeps_the_vehicle_itself_by_its_name() {
+        let bp = typed_path("Prov\\Prod\\RailVehicles\\Coach\\muster.xml").unwrap();
+        for (query, want) in [("", true), ("example coach", true), ("muster", true), ("other", false)] {
+            assert_eq!(search_matches(query, &bp, "Example Coach"), want, "{query}");
+        }
+    }
 
     #[test]
     fn a_typed_blueprint_path_is_recognised() {

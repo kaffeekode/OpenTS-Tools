@@ -291,7 +291,7 @@ fn skip_text(folder: &str, why: &Skip, marks: &PendingSwaps, file: &[ScenarioCon
 }
 
 /// The vehicle numbers orders would lose, and each order naming them with its place and train.
-fn orders_text(lost: &AffectedOrders, file: &[ScenarioConsist]) -> String {
+pub(crate) fn orders_text(lost: &AffectedOrders, file: &[ScenarioConsist]) -> String {
     let mut text = tf("Fahraufträge nennen Fahrzeuge, die wegfielen oder ihre Art verlören: Nr. {}", &[&lost.numbers.join(", ")]);
     for o in &lost.orders {
         let kind = match &o.kind {

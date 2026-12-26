@@ -14,6 +14,8 @@
 - After swapping or inserting, the saved driven locomotive could be one the train did not have
 - Deleting the vehicle new ones are inserted behind left the new ones turned the wrong way
 - After changes to the player's train the scenario menu sometimes named the wrong vehicle as locomotive
+- Deleting or swapping a vehicle that a driver instruction names now warns before saving and lists the affected orders; with new numbers, such vehicles keep theirs
+- Choosing a repainted vehicle's base vehicle now removes the repaint
 
 ## 2026.12.26
 

@@ -14,6 +14,8 @@
 - Nach Tauschen oder Einfügen konnte als gefahrene Lok eine gespeichert werden, die es im Zug nicht gab
 - Wurde das Fahrzeug gelöscht, hinter dem neue eingefügt werden, standen die neuen danach verdreht
 - Das Szenariomenü nannte nach Änderungen am Spielerzug manchmal das falsche Fahrzeug als Lok
+- Wird ein Fahrzeug gelöscht oder getauscht, das ein Fahrauftrag nennt, warnt das Programm jetzt vor dem Speichern und nennt die Aufträge; bei neuen Nummern behalten solche Fahrzeuge ihre
+- Die Wahl des Grundfahrzeugs bei einem lackierten Fahrzeug (Reskin) entfernt jetzt die Lackierung
 
 ## 2026.12.26
 
