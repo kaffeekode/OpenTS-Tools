@@ -1,5 +1,10 @@
 # What's new
 
+## 2026.12.27
+
+### Fixed
+- An empty archive of another format was reported as unreadable
+
 ## 2026.12.26
 
 ### Improved

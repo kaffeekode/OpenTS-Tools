@@ -1,5 +1,10 @@
 # Was ist neu?
 
+## 2026.12.27
+
+### Behoben
+- Ein leeres Archiv in einem anderen Format wurde als nicht lesbar gemeldet
+
 ## 2026.12.26
 
 ### Verbessert
