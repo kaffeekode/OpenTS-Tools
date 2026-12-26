@@ -1,6 +1,6 @@
 # What's new
 
-## 2026.12.27
+## 2026.12.26.2
 
 ### Fixed
 - An empty archive of another format was reported as unreadable
