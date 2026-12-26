@@ -4,6 +4,7 @@
 
 ### Fixed
 - An empty archive of another format was reported as unreadable
+- "Missing assets": the replacement field is only shown when something is missing
 - Replacing assets in routes: objects with umlauts or & in their name were not found
 - "Missing assets": replace and remove now show a preview, the result and every tile that was not changed, with the reason. Where it cannot work (only in .ap, network files, RouteProperties) the row says so; track types lead to "Swap track type"
 - Replacing found nothing when the RailWorks folder was entered with /

@@ -4,6 +4,7 @@
 
 ### Behoben
 - Ein leeres Archiv in einem anderen Format wurde als nicht lesbar gemeldet
+- „Fehlende Assets“: Das Ersatz-Feld erscheint nur noch, wenn etwas fehlt
 - Asset ersetzen in Strecken: Objekte mit Umlauten oder & im Namen wurden nicht gefunden
 - „Fehlende Assets“: Ersetzen und Entfernen zeigen jetzt Vorschau, Ergebnis und jede nicht geänderte Kachel mit Grund. Wo es nicht geht (nur in .ap, Netzdateien, RouteProperties), steht das dabei; Gleistypen führen zu „Gleistyp tauschen“
 - Ersetzen fand nichts, wenn der RailWorks-Ordner mit / angegeben war
