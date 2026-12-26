@@ -10,7 +10,6 @@
 - The first choice of providers now lets you pick single packages of a provider
 
 ### Fixed
-- An empty archive of another format was reported as unreadable
 - Long messages after saving were cut off on the right
 - Before saving, “turned” was not always right for new and replaced vehicles
 - After swapping or inserting, the saved driven locomotive could be one the train did not have
@@ -18,6 +17,18 @@
 - After changes to the player's train the scenario menu sometimes named the wrong vehicle as locomotive
 - Deleting or swapping a vehicle that a driver instruction names now warns before saving and lists the affected orders; with new numbers, such vehicles keep theirs
 - Choosing a repainted vehicle's base vehicle now removes the repaint
+
+## 2026.12.26.2
+
+### Fixed
+- An empty archive of another format was reported as unreadable
+- "Missing assets": the replacement field is only shown when something is missing
+- Replacing assets in routes: objects with umlauts or & in their name were not found
+- "Missing assets": replace and remove now show a preview, the result and every tile that was not changed, with the reason. Where it cannot work (only in .ap, network files, RouteProperties) the row says so; track types lead to "Swap track type"
+- Replacing found nothing when the RailWorks folder was entered with /
+- The route is checked again after replacing; a tile changed out of an .ap no longer counts as missing
+- One unreadable file no longer aborts the route check; it is named instead
+- When a file could not be written, "restoring failed" was reported although nothing had changed
 
 ## 2026.12.26
 

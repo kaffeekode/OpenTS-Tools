@@ -10,7 +10,6 @@
 - Bei der ersten Anbieterwahl lassen sich jetzt auch einzelne Pakete eines Anbieters wählen
 
 ### Behoben
-- Ein leeres Archiv in einem anderen Format wurde als nicht lesbar gemeldet
 - Lange Meldungen nach dem Speichern wurden rechts abgeschnitten
 - Vor dem Speichern stimmte „gedreht“ bei neuen und ersetzten Fahrzeugen nicht immer
 - Nach Tauschen oder Einfügen konnte als gefahrene Lok eine gespeichert werden, die es im Zug nicht gab
@@ -18,6 +17,18 @@
 - Das Szenariomenü nannte nach Änderungen am Spielerzug manchmal das falsche Fahrzeug als Lok
 - Wird ein Fahrzeug gelöscht oder getauscht, das ein Fahrauftrag nennt, warnt das Programm jetzt vor dem Speichern und nennt die Aufträge; bei neuen Nummern behalten solche Fahrzeuge ihre
 - Die Wahl des Grundfahrzeugs bei einem lackierten Fahrzeug (Reskin) entfernt jetzt die Lackierung
+
+## 2026.12.26.2
+
+### Behoben
+- Ein leeres Archiv in einem anderen Format wurde als nicht lesbar gemeldet
+- „Fehlende Assets“: Das Ersatz-Feld erscheint nur noch, wenn etwas fehlt
+- Asset ersetzen in Strecken: Objekte mit Umlauten oder & im Namen wurden nicht gefunden
+- „Fehlende Assets“: Ersetzen und Entfernen zeigen jetzt Vorschau, Ergebnis und jede nicht geänderte Kachel mit Grund. Wo es nicht geht (nur in .ap, Netzdateien, RouteProperties), steht das dabei; Gleistypen führen zu „Gleistyp tauschen“
+- Ersetzen fand nichts, wenn der RailWorks-Ordner mit / angegeben war
+- Nach dem Ersetzen wird die Strecke neu geprüft; eine geänderte Kachel aus einem .ap gilt nicht mehr als fehlend
+- Eine nicht lesbare Datei bricht die Streckenprüfung nicht mehr ab, sie wird genannt
+- Ließ sich eine Datei nicht schreiben, wurde fälschlich „Wiederherstellen fehlgeschlagen“ gemeldet
 
 ## 2026.12.26
 
