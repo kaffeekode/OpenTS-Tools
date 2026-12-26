@@ -16,7 +16,7 @@ use crate::scenario_consists::{self as scc, MarkRefusal, PlayerRefusal, Scenario
 use crate::scenario_fields as sf;
 use crate::scenario_props::{self as sp, Trains};
 use crate::scenario_stops::{self as stops, StopTimes};
-use crate::scenario_time::{self as stime, ShiftOptions};
+use crate::scenario_time::{self as stime, ShiftOptions, TimeRefusal};
 use crate::swap_plan::Edit;
 use crate::vehicle_swap::{self as vs, NewVehicle, SwapReport, Target};
 use crate::weather::WeatherRef;
@@ -36,7 +36,8 @@ pub enum TrainOp {
     /// Make it the player's train.
     Player { consist: usize },
     /// Replace the consist by `fragment` (a whole `<cConsist>` of another scenario); `from` names its source.
-    Replace { consist: usize, from: String, fragment: Arc<str> },
+    /// `start` is the scenario start of the source, which the times of the fragment count from.
+    Replace { consist: usize, from: String, fragment: Arc<str>, start: Option<f32> },
     /// Append a saved loose consist.
     Insert { name: String, fragment: Arc<str> },
     /// Load or unload all wagons.
@@ -44,7 +45,7 @@ pub enum TrainOp {
     /// Shift all train start times; `with_start` = the scenario start was moved along by the same step, `card` = the
     /// step of "move the trains along" of the start time card.
     Shift { secs: i64, with_start: bool, card: bool },
-    /// Shift start times (wrapping at midnight) and/or set the start speed (stored value) of all or the player train.
+    /// Shift start times (past midnight they exceed 24 h; negative is refused) and/or set the start speed (stored value) of all or the player train.
     EditTrains { player_only: bool, secs: Option<f32>, speed: Option<f32> },
 }
 
@@ -157,7 +158,7 @@ impl ScenarioMarks {
     /// The consist that replaces `consist`: its source and XML.
     pub fn replacement(&self, consist: usize) -> Option<(&str, &str)> {
         self.ops.iter().rev().find_map(|o| match o {
-            TrainOp::Replace { consist: c, from, fragment } if *c == consist => Some((from.as_str(), &**fragment)),
+            TrainOp::Replace { consist: c, from, fragment, .. } if *c == consist => Some((from.as_str(), &**fragment)),
             _ => None,
         })
     }
@@ -264,7 +265,7 @@ impl ScenarioMarks {
                 TrainOp::EditTrains { player_only, secs: Some(d), .. } => {
                     for c in out.iter_mut().filter(|c| !*player_only || c.is_player) {
                         if let Some(s) = c.service.as_mut() {
-                            set_start(s, (s.start_secs + d).rem_euclid(86400.0).round());
+                            set_start(s, (s.start_secs + d).round());
                         }
                     }
                 }
@@ -295,6 +296,8 @@ pub enum Refusal {
     Vehicle(MarkRefusal),
     /// The consist could not be deleted.
     Consist(usize),
+    /// The times of a train cannot follow the changed start times.
+    Time(TimeRefusal),
     /// A value of `ScenarioProperties.xml`, with the reason.
     Props(String),
 }
@@ -302,11 +305,51 @@ pub enum Refusal {
 /// Applies the train actions, vehicle marks and consist deletions to the XML of a `Scenario.bin` (swaps already
 /// done). All or nothing: the first change that does not fit is returned.
 pub fn apply_scenario_xml(xml: &str, marks: &ScenarioMarks, edits: &[(usize, usize, Edit)], deletes: &[(usize, usize, BlueprintRef)]) -> Result<String, Refusal> {
-    apply_scenario_xml_with(xml, marks, edits, deletes, &[])
+    apply_scenario_xml_with(xml, marks, edits, deletes, &[], None)
 }
 
-/// [`apply_scenario_xml`] with the read blueprints of the inserted vehicles (see [`scc::apply_marks_with`]).
-pub fn apply_scenario_xml_with(xml: &str, marks: &ScenarioMarks, edits: &[(usize, usize, Edit)], deletes: &[(usize, usize, BlueprintRef)], added: &[NewVehicle]) -> Result<String, Refusal> {
+/// Moves the timetables of the computer trains after the actions `marks` turned `xml` into `out`: each by the change of
+/// its train start minus the change of the scenario start, so it keeps its clock times unless both move together. A
+/// train taken over from another scenario is measured against that train and that scenario's start. A train that is the
+/// player's before or after keeps its values: they move with the scenario start.
+fn retime_trains(xml: &str, out: &str, marks: &ScenarioMarks, file_start: Option<f32>) -> Result<String, Refusal> {
+    let moves = marks.ops.iter().any(|o| matches!(o, TrainOp::StartTime { .. } | TrainOp::Shift { .. } | TrainOp::EditTrains { secs: Some(_), .. } | TrainOp::Replace { .. }));
+    if !moves && marks.props.start.is_none_or(|s| Some(s) == file_start) {
+        return Ok(out.to_string());
+    }
+    let mut base: BTreeMap<usize, (ScenarioConsist, Option<f32>)> = scc::parse_scenario_consists(xml).into_iter().map(|c| (c.index, (c, file_start))).collect();
+    for op in &marks.ops {
+        if let TrainOp::Replace { consist, fragment, start, .. } = op {
+            if let Some(c) = scc::parse_scenario_consists(fragment).into_iter().next() {
+                base.insert(*consist, (c, *start));
+            }
+        }
+    }
+    let new_start = marks.props.start.or(file_start);
+    let steps: BTreeMap<usize, Option<f64>> = scc::parse_scenario_consists(out)
+        .iter()
+        .filter_map(|now| {
+            let (old, old_start) = base.get(&now.index)?;
+            let (a, b) = (old.service.as_ref()?, now.service.as_ref()?);
+            if old.is_player || now.is_player {
+                return None;
+            }
+            let train = b.start_secs as f64 - a.start_secs as f64;
+            let scenario = match (*old_start, new_start) {
+                (Some(o), Some(n)) => Some(n as f64 - o as f64),
+                // neither is known and nothing changes it: the file as it is
+                (None, None) if marks.props.start.is_none() && !marks.replacement(now.index).is_some() => Some(0.0),
+                _ => None,
+            };
+            Some((now.index, scenario.map(|s| train - s)))
+        })
+        .collect();
+    stime::retime(out, |c| steps.get(&c).copied().unwrap_or(Some(0.0))).map_err(Refusal::Time)
+}
+
+/// [`apply_scenario_xml`] with the read blueprints of the inserted vehicles (see [`scc::apply_marks_with`]) and the
+/// scenario start as `ScenarioProperties.xml` has it now, which a changed one and the times are measured against.
+pub fn apply_scenario_xml_with(xml: &str, marks: &ScenarioMarks, edits: &[(usize, usize, Edit)], deletes: &[(usize, usize, BlueprintRef)], added: &[NewVehicle], file_start: Option<f32>) -> Result<String, Refusal> {
     let mut out = xml.to_string();
     // the consists each start speed goes to, fixed at the place of its action
     let mut speeds: Vec<(usize, usize, f32)> = Vec::new();
@@ -317,7 +360,8 @@ pub fn apply_scenario_xml_with(xml: &str, marks: &ScenarioMarks, edits: &[(usize
             TrainOp::StartTime { consist, secs } => scc::set_consist_start_secs(&out, *consist, *secs),
             TrainOp::Trigger { consist, metres } => scc::set_trigger_distance(&out, *consist, *metres),
             TrainOp::Class { consist, class } => scc::set_service_class(&out, *consist, *class).or_else(|| if *class == 0 { scc::reset_service_class(&out, *consist) } else { None }),
-            TrainOp::Stop { consist, stop, times } => stops::set_stop(&out, *consist, *stop, *times),
+            // written after the times have moved: typed values are meant as they are
+            TrainOp::Stop { .. } => Some(out.clone()),
             TrainOp::Player { consist } => match scc::set_player_consist(&out, *consist) {
                 Ok((x, _)) => Some(x),
                 Err(PlayerRefusal::AlreadyPlayer) => continue,
@@ -343,13 +387,25 @@ pub fn apply_scenario_xml_with(xml: &str, marks: &ScenarioMarks, edits: &[(usize
                         n += 1;
                     }
                 }
-                Some(match secs {
+                let new = match secs {
                     Some(d) => sp::edit_trains(&out, which, Some(*d), None).0,
                     None => out.clone(),
-                })
+                };
+                if secs.is_some() {
+                    if let Some(c) = scc::parse_scenario_consists(&new).iter().find(|c| c.service.as_ref().is_some_and(|s| s.start_secs < 0.0)) {
+                        return Err(Refusal::Time(TimeRefusal::NegativeStart { consist: c.index }));
+                    }
+                }
+                Some(new)
             }
         };
         out = next.ok_or(refused)?;
+    }
+    out = retime_trains(xml, &out, marks, file_start)?;
+    for (i, op) in marks.ops.iter().enumerate() {
+        if let TrainOp::Stop { consist, stop, times } = op {
+            out = stops::set_stop(&out, *consist, *stop, *times).ok_or(Refusal::Op(i, None))?;
+        }
     }
     if !(edits.is_empty() && deletes.is_empty()) {
         out = scc::apply_marks_with(&out, edits, deletes, added).map_err(Refusal::Vehicle)?;
@@ -493,7 +549,7 @@ pub fn save_marks_in(route_dir: &Path, folder: &str, input: &SaveInput, serz: &P
         TrainOp::Insert { fragment, .. } => Some(&**fragment),
         _ => None,
     }).collect();
-    let touches_bin = !(input.jobs.is_empty() && input.edits.is_empty() && input.deletes.is_empty()) || marks.touches_trains();
+    let marked_bin = !(input.jobs.is_empty() && input.edits.is_empty() && input.deletes.is_empty()) || marks.touches_trains();
     let loose_props = props_file.is_file();
     if !loose_props && marks.props.count() > 0 && !marks.props.only_names() {
         return Err(SaveError::Refused(Refusal::Props("ScenarioProperties.xml liegt nur in einer .ap-Datei (erst klonen oder entpacken)".into())));
@@ -505,21 +561,27 @@ pub fn save_marks_in(route_dir: &Path, folder: &str, input: &SaveInput, serz: &P
     } else {
         None
     };
+    // also a scenario whose ScenarioProperties.xml only lies in an archive has a start the times count from
+    let file_start = old_props.as_deref().and_then(sp::start_time).or_else(|| sf::scenario_start(route_dir, folder));
+    // a changed scenario start moves the times of the computer trains in Scenario.bin
+    let start_changes = marks.props.start.is_some() && marks.props.start != file_start;
+    let touches_bin = marked_bin || start_changes;
     let mut props = old_props.clone();
     let mut report = SaveReport::default();
     let mut writes: Vec<(std::path::PathBuf, Vec<u8>)> = Vec::new();
     if touches_bin {
-        if !bin_file.is_file() {
+        let loose_bin = bin_file.is_file();
+        if marked_bin && !loose_bin {
             return Err(failed("Scenario.bin liegt nicht lose im Ordner (nur in .ap)".into()));
         }
-        let xml = crate::editor::open_document(&bin_file, serz, work).map_err(|e| failed(format!("Scenario.bin nicht lesbar: {e}")))?;
+        let xml = if loose_bin { crate::editor::open_document(&bin_file, serz, work) } else { scc::read_scenario_xml(route_dir, folder, serz, work) }.map_err(|e| failed(format!("Scenario.bin nicht lesbar: {e}")))?;
         let before = scc::parse_scenario_consists(&xml);
         for (c, want) in marks.expect.iter().filter(|(c, _)| marks.targets_consist(**c)) {
             if before.iter().find(|x| x.index == *c).map(signature).as_ref() != Some(want) {
                 return Err(SaveError::Refused(Refusal::Stale(*c)));
             }
         }
-        let mut text = xml;
+        let mut text = xml.clone();
         let mut numbers = None;
         if !input.jobs.is_empty() {
             let swaps = vs::swap_text(&text, input.jobs, true, input.renew_numbers).map_err(failed)?;
@@ -546,13 +608,20 @@ pub fn save_marks_in(route_dir: &Path, folder: &str, input: &SaveInput, serz: &P
                 _ => return Err(failed(format!("{}: Blueprint nicht lesbar – das Fahrzeug lässt sich nicht einfügen, nichts geschrieben", bp.path()))),
             }
         }
-        let out = apply_scenario_xml_with(&text, marks, input.edits, input.deletes, input.added).map_err(SaveError::Refused)?;
-        let (bytes, back) = crate::editor::compile_checked(&out, serz, work).map_err(|e| failed(format!("Umwandeln fehlgeschlagen: {e}")))?;
-        let stops_differ = marks.ops.iter().filter_map(TrainOp::consist).any(|c| stops::stops(&out, c) != stops::stops(&back, c));
-        if stops_differ || scc::parse_scenario_consists(&out) != scc::parse_scenario_consists(&back) || (numbers.is_some() && vs::number_counts(&out) != vs::number_counts(&back)) {
-            return Err(failed("Prüfung der umgewandelten Datei fehlgeschlagen – nichts geschrieben".into()));
+        let out = apply_scenario_xml_with(&text, marks, input.edits, input.deletes, input.added, file_start).map_err(SaveError::Refused)?;
+        // only the start time is marked and no train has times to move: Scenario.bin stays as it is
+        if marked_bin || out != xml {
+            if !loose_bin {
+                return Err(failed("Scenario.bin liegt nur in einer .ap-Datei, die Fahrplanzeiten der KI-Züge müssten sich aber ändern (erst entpacken)".into()));
+            }
+            let (bytes, back) = crate::editor::compile_checked(&out, serz, work).map_err(|e| failed(format!("Umwandeln fehlgeschlagen: {e}")))?;
+            let stops_differ = marks.ops.iter().filter_map(TrainOp::consist).any(|c| stops::stops(&out, c) != stops::stops(&back, c));
+            let near = |a: &[Vec<f32>], b: &[Vec<f32>]| a.len() == b.len() && a.iter().zip(b).all(|(a, b)| a.len() == b.len() && a.iter().zip(b).all(|(a, b)| (a - b).abs() < 0.01));
+            if stops_differ || !near(&stime::timetable_values(&out), &stime::timetable_values(&back)) || scc::parse_scenario_consists(&out) != scc::parse_scenario_consists(&back) || (numbers.is_some() && vs::number_counts(&out) != vs::number_counts(&back)) {
+                return Err(failed("Prüfung der umgewandelten Datei fehlgeschlagen – nichts geschrieben".into()));
+            }
+            writes.push((bin_file, bytes));
         }
-        writes.push((bin_file, bytes));
     }
     let added: Vec<&NewVehicle> = input.added.iter().filter(|_| input.edits.iter().any(|e| !e.2.add.is_empty())).collect();
     if !(inserts.is_empty() && added.is_empty()) {
@@ -679,7 +748,7 @@ mod tests {
         let loose: Arc<str> = format!("<cConsist d:id=\"77\"><RailVehicles>{}</RailVehicles><Driver><d:nil/></Driver></cConsist>", vehicle("x.xml", "900", false)).into();
         let m = marks(|m| {
             m.push(TrainOp::Rename { consist: 1, name: "gone".into() });
-            m.push(TrainOp::Replace { consist: 1, from: "S".into(), fragment: fragment.clone() });
+            m.push(TrainOp::Replace { consist: 1, from: "S".into(), fragment: fragment.clone(), start: None });
             m.push(TrainOp::Insert { name: "i".into(), fragment: loose.clone() });
             m.push(TrainOp::LoadAll { on: true });
             m.push(TrainOp::EditTrains { player_only: false, secs: Some(60.0), speed: Some(13.0) });
@@ -706,7 +775,7 @@ mod tests {
         let x = scenario();
         let fragment: Arc<str> = scc::consist_block(&x, 3).unwrap().into();
         let speed = TrainOp::EditTrains { player_only: false, secs: None, speed: Some(13.0) };
-        let take = TrainOp::Replace { consist: 2, from: "S".into(), fragment };
+        let take = TrainOp::Replace { consist: 2, from: "S".into(), fragment, start: None };
         let speed_of = |ops: [TrainOp; 2]| {
             let got = apply_scenario_xml(&x, &marks(|m| ops.into_iter().for_each(|o| m.push(o))), &[], &[]).unwrap();
             let (a, b) = scc::consist_span(&got, 2).unwrap();

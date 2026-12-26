@@ -371,13 +371,14 @@ impl PendingSwaps {
     }
 
     /// Whether every mark fits the scenario text `xml` as it is read now (a dry run of the write).
-    pub fn check(&self, xml: &str) -> std::result::Result<(), crate::scenario_marks::Refusal> {
+    /// `file_start` is the scenario start as `ScenarioProperties.xml` has it now.
+    pub fn check(&self, xml: &str, file_start: Option<f32>) -> std::result::Result<(), crate::scenario_marks::Refusal> {
         let mut out = xml.to_string();
         for (targets, new) in self.jobs() {
             out = vs::swap_vehicles(&out, &targets, &self.stand_in(&new), true).xml;
         }
         let added: Vec<NewVehicle> = self.edits.values().flat_map(|e| &e.add).map(|b| self.stand_in(b)).collect();
-        crate::scenario_marks::apply_scenario_xml_with(&out, &self.other, &self.edit_list(), &self.deletions(), &added).map(drop)
+        crate::scenario_marks::apply_scenario_xml_with(&out, &self.other, &self.edit_list(), &self.deletions(), &added, file_start).map(drop)
     }
 
     /// The targets that have no assignment or deletion yet.

@@ -387,42 +387,6 @@ pub fn with_season(xml: &str, season: &str) -> Option<String> {
     Some(format!("{}{}{}", &xml[..a], season, &xml[b..]))
 }
 
-/// Changes start time and/or season in the loose `ScenarioProperties.xml` of `folder`
-/// (one-time `.xml.bak`, `.MD5` deleted). Returns `(old time, old season)`.
-pub fn edit_start_and_season(route_dir: &Path, folder: &str, new_time: Option<f32>, new_season: Option<&str>) -> Result<(Option<f32>, Option<String>)> {
-    let err = |m: &str| crate::error::Error::Io(io::Error::other(m.to_string()));
-    if folder.is_empty() || folder.contains(['\\', '/', ':']) || folder == ".." {
-        return Err(err("ungültiger Ordnername"));
-    }
-    if let Some(s) = new_season {
-        if !SEASONS.contains(&s) {
-            return Err(err("unbekannte Jahreszeit"));
-        }
-    }
-    let path = route_dir.join("Scenarios").join(folder).join("ScenarioProperties.xml");
-    if !path.is_file() {
-        return Err(err("ScenarioProperties.xml liegt nur in einer .ap-Datei (erst klonen oder entpacken)"));
-    }
-    let mut xml = String::from_utf8_lossy(&fs::read(&path)?).into_owned();
-    let old = (start_time(&xml), season(&xml));
-    if let Some(t) = new_time {
-        xml = with_start_time(&xml, t).ok_or_else(|| err("StartTime fehlt"))?;
-    }
-    if let Some(s) = new_season {
-        xml = with_season(&xml, s).ok_or_else(|| err("Season fehlt"))?;
-    }
-    let bak = path.with_extension("xml.bak");
-    if !bak.exists() {
-        fs::copy(&path, &bak)?;
-    }
-    fs::write(&path, xml)?;
-    let md5 = path.with_extension("xml.MD5");
-    if md5.is_file() {
-        fs::remove_file(md5)?;
-    }
-    Ok(old)
-}
-
 #[cfg(test)]
 mod start_tests {
     use super::*;
@@ -482,7 +446,7 @@ fn rewrite_number(xml: &str, open: usize, name: &str, f: impl Fn(f32) -> f32) ->
 
 /// Changes the trains in the converted XML of a `Scenario.bin`: every `<cDriver>` has a
 /// `<StartTime>` (seconds after midnight) directly followed by `<StartSpeed>`. `delta` shifts the time
-/// (wrapping at midnight), `speed` replaces the start speed (value as stored in the file).
+/// (not wrapped: past midnight it exceeds 24 h; callers refuse a negative result), `speed` replaces the start speed (value as stored in the file).
 /// Instruction timers (`<StartTime>` inside driver instructions) and timetable times (`sTimeOfDay`) are
 /// left alone. Returns the new XML and the number of drivers changed.
 pub fn edit_trains(xml: &str, which: Trains, delta: Option<f32>, speed: Option<f32>) -> (String, usize) {
@@ -551,7 +515,7 @@ fn edit_driver_times(xml: &str, which: Trains, delta: Option<f32>, speed: Option
             }
         }
         if let Some(d) = delta {
-            if let Some((text, end)) = rewrite_number(&new_block, st, "StartTime", |t| (t + d).rem_euclid(86400.0).round()) {
+            if let Some((text, end)) = rewrite_number(&new_block, st, "StartTime", |t| (t + d).round()) {
                 new_block = format!("{}{}{}", &new_block[..st], text, &new_block[end..]);
             }
         }
@@ -575,8 +539,21 @@ pub fn edit_trains_in(route_dir: &Path, folder: &str, which: Trains, delta: Opti
         return Err(err("Scenario.bin liegt nicht lose im Ordner (nur in .ap)"));
     }
     let text = crate::editor::open_document(&file, serz, work)?;
-    let (new, n) = edit_trains(&text, which, delta, speed);
+    let (mut new, n) = edit_trains(&text, which, delta, speed);
     if n > 0 {
+        // the times of a computer train count from the scenario start: they move with its start
+        let before = crate::scenario_consists::parse_scenario_consists(&text);
+        let after = crate::scenario_consists::parse_scenario_consists(&new);
+        if after.iter().any(|c| c.service.as_ref().is_some_and(|s| s.start_secs < 0.0)) {
+            return Err(err("eine Zugstartzeit würde negativ; nichts geändert"));
+        }
+        let steps: std::collections::BTreeMap<usize, f64> = before
+            .iter()
+            .zip(&after)
+            .filter(|(a, _)| !a.is_player)
+            .filter_map(|(a, b)| Some((a.index, (b.service.as_ref()?.start_secs - a.service.as_ref()?.start_secs) as f64)))
+            .collect();
+        new = crate::scenario_time::retime(&new, |c| Some(steps.get(&c).copied().unwrap_or(0.0))).map_err(|e| err(&e.to_string()))?;
         crate::editor::backup_rotating(&file)?;
         crate::editor::save_document(&file, &new, serz, work)?;
         let mut md5 = file.as_os_str().to_owned();
@@ -599,7 +576,8 @@ mod shift_tests {
         let x = format!("<r>{}{}</r>", driver(1, "54300", "000000008083EA40"), driver(0, "85800", "0000000080F2F440"));
         let (all, n) = edit_trains(&x, Trains::All, Some(600.0), None);
         assert_eq!(n, 2);
-        assert!(all.contains(">54900</StartTime>") && all.contains(">0</StartTime>\n"));
+        // past midnight the time exceeds 24 h, it is not wrapped
+        assert!(all.contains(">54900</StartTime>") && all.contains(">86400</StartTime>\n"));
         assert!(all.contains("alt_encoding=\"0000000080CEEA40\"")); // real encoding of 54900
         assert_eq!(all.matches("</StartTime></I>").count(), 2); // instruction timers untouched, still 0
         let (p, n) = edit_trains(&x, Trains::PlayerOnly, Some(600.0), Some(5.0));
@@ -734,5 +712,23 @@ pub fn transfer_consist_in(route_dir: &Path, folder1: &str, n1: usize, folder2: 
         return Err(bad("Quell-Scenario.bin liegt nicht lose im Ordner (nur in .ap)"));
     }
     let xml2 = crate::editor::open_document(&f2, serz, work)?;
-    edit_scenario_in(route_dir, folder1, serz, work, |x| crate::scenario_consists::transfer_consist(x, n1, &xml2, n2))
+    let Some(fragment) = crate::scenario_consists::consist_block(&xml2, n2) else { return Ok(false) };
+    // the same rules as the mark "take over": the times count from the start of the scenario they are in
+    let start = crate::scenario_fields::scenario_start(route_dir, folder2);
+    let file_start = crate::scenario_fields::scenario_start(route_dir, folder1);
+    let mut marks = crate::scenario_marks::ScenarioMarks::default();
+    marks.push(crate::scenario_marks::TrainOp::Replace { consist: n1, from: folder2.to_string(), fragment: fragment.into(), start });
+    let mut refused = None;
+    let done = edit_scenario_in(route_dir, folder1, serz, work, |x| match crate::scenario_marks::apply_scenario_xml_with(x, &marks, &[], &[], &[], file_start) {
+        Ok(out) => Some(out),
+        Err(crate::scenario_marks::Refusal::Time(why)) => {
+            refused = Some(why);
+            None
+        }
+        Err(_) => None,
+    })?;
+    match refused {
+        Some(why) => Err(bad(&why.to_string())),
+        None => Ok(done),
+    }
 }

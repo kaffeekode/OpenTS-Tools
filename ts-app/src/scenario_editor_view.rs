@@ -15,7 +15,7 @@ use crate::theme::{self, *};
 use ts_core::scenario_consists::ScenarioConsist;
 use ts_core::scenario_fields::{self as sf, ScenarioFields};
 use ts_core::scenario_items as si;
-use ts_core::scenario_marks::PropsMarks;
+use ts_core::scenario_marks::{PropsMarks, Refusal, ScenarioMarks};
 use ts_core::scenario_props as sp;
 use ts_core::weather::WeatherRef;
 
@@ -124,8 +124,12 @@ pub(crate) struct EditState {
     fields: Option<FieldsEdit>,
     fields_err: Option<String>,
     time: String,
-    /// Shift the trains along with the scenario start time (off by default).
+    /// Shift the trains along with the scenario start time: the box as shown.
     shift_trains: bool,
+    /// The box as the user clicked it; `None` = it sets itself for a later scenario start.
+    shift_choice: Option<bool>,
+    /// Why the times of the trains cannot follow the marks, as of this generation of the marks.
+    time_check: Option<(u64, Option<String>)>,
     /// Search text of the weather dropdown.
     weather_filter: String,
     pub consists: Option<Vec<ScenarioConsist>>,
@@ -153,6 +157,27 @@ pub(crate) struct EditState {
     pub reload_consists: bool,
     items: Option<Vec<si::ItemRow>>,
     items_pending: Option<Slot<Vec<si::ItemRow>>>,
+}
+
+/// The marks for the start time `t` typed into the card, `file` being the one in the file. The trains move along
+/// as the user clicked (`choice`), else only when the scenario starts later: the computer trains' times would otherwise
+/// easily lie before the start.
+fn mark_start(m: &mut ScenarioMarks, file: f32, t: f32, choice: Option<bool>, toggled: bool) {
+    let old = m.props.start.unwrap_or(file);
+    m.props.start = (t != file).then_some(t);
+    let card = m.ops.iter().find_map(|o| match o {
+        TrainOp::Shift { secs, card: true, .. } => Some(*secs),
+        _ => None,
+    });
+    let secs = if !choice.unwrap_or(t > file) {
+        0
+    } else {
+        match card {
+            Some(card) if !toggled => card + (t - old).round() as i64,
+            _ => (t - file).round() as i64 - m.shifted_with_start(),
+        }
+    };
+    m.set_card_shift(secs);
 }
 
 /// The number fields with their label and the values they allow.
@@ -211,6 +236,9 @@ impl App {
         let route_dir = self.route_dir();
         ed.loaded = true;
         ed.synced = None;
+        ed.time_check = None;
+        ed.shift_trains = false;
+        ed.shift_choice = None;
         ed.open_path = ts_core::open_path::scenario_open_paths(&route_dir, &[folder.to_string()]).remove(folder);
         ed.file = FileProps::default();
         ed.names_err = None;
@@ -511,29 +539,15 @@ impl App {
         }
     }
 
-    /// Marks the start time typed into the card and, with `move_trains`, the same shift of all train starts.
-    /// `old` is the start time marked before this change, `toggled` = the checkbox was clicked.
-    fn mark_start_time(st: &mut ScenUi, move_trains: bool, toggled: bool) {
+    /// Marks the start time typed into the card and, if the box says so, the same shift of all train starts.
+    /// `toggled` = the checkbox was clicked.
+    fn mark_start_time(st: &mut ScenUi, toggled: bool) {
         let Some(file) = st.ed.file.start else { return };
         // the file's own text stays unmarked (it may not survive the trip through HH:MM:SS)
         let t = if st.ed.time == sp::format_clock(file) { Some(file) } else { sp::parse_clock(&st.ed.time) };
         let Some(t) = t else { return };
-        st.ed.ws.pend.change(Some(if toggled { "start-toggle" } else { "start" }), |m| {
-            let old = m.props.start.unwrap_or(file);
-            m.props.start = (t != file).then_some(t);
-            let secs = if !move_trains {
-                0
-            } else if toggled {
-                (t - file).round() as i64 - m.shifted_with_start()
-            } else {
-                let card = m.ops.iter().find_map(|o| match o {
-                    TrainOp::Shift { secs, card: true, .. } => Some(*secs),
-                    _ => None,
-                });
-                card.unwrap_or(0) + (t - old).round() as i64
-            };
-            m.set_card_shift(secs);
-        });
+        let choice = st.ed.shift_choice;
+        st.ed.ws.pend.change(Some(if toggled { "start-toggle" } else { "start" }), |m| mark_start(m, file, t, choice, toggled));
         st.ed.synced = Some(st.ed.ws.pend.generation());
     }
 
@@ -547,9 +561,10 @@ impl App {
                 ui.colored_label(BAD, e);
             }
             ui.add_enabled_ui(loose, |ui| {
-                if marks.props.start.is_some() {
-                    st.ed.shift_trains = marks.has_card_shift();
-                }
+                st.ed.shift_trains = match marks.props.start {
+                    Some(_) => marks.has_card_shift(),
+                    None => st.ed.shift_choice.unwrap_or(false),
+                };
                 let mut time_changed = false;
                 let mut season = None;
                 egui::Grid::new("scen_time").num_columns(2).spacing([14.0, 8.0]).show(ui, |ui| {
@@ -569,8 +584,15 @@ impl App {
                 });
                 let toggled = ui
                     .checkbox(&mut st.ed.shift_trains, tr("Züge und Fahrpläne um die Differenz mitverschieben"))
-                    .on_hover_text(tr("Verschiebt die Startzeiten aller Züge dieses Szenarios (Scenario.bin) um dieselbe Differenz wie die Szenario-Startzeit. Die Fahrplanzeiten sind relativ zum Zugstart gespeichert und wandern mit."))
+                    .on_hover_text(tr("Aus: KI-Züge behalten ihre Uhrzeiten, der Spielerfahrplan wandert mit dem Szenariostart. An: Verschiebt die Startzeiten aller Züge (Scenario.bin) um dieselbe Differenz, alle Fahrpläne wandern mit."))
                     .changed();
+                if toggled {
+                    st.ed.shift_choice = Some(st.ed.shift_trains);
+                }
+                let later = marks.props.start.zip(st.ed.file.start).is_some_and(|(t, file)| t > file);
+                if st.ed.shift_choice.is_none() && later && marks.has_card_shift() {
+                    ui.label(RichText::new(tr("Von selbst gesetzt, weil der Szenariostart später liegt: KI-Zeiten könnten sonst vor dem Start liegen.")).color(MUTED));
+                }
                 if let Some(f) = st.ed.invalid_field().filter(|f| *f == tr("Startzeit")) {
                     ui.colored_label(BAD, tf("Ungültige Eingabe: {}", &[&f]));
                 }
@@ -579,8 +601,20 @@ impl App {
                     ui.colored_label(BAD, tr("Verschieben nicht möglich: eine Zugstartzeit würde negativ."));
                 }
                 if time_changed || toggled {
-                    let move_trains = st.ed.shift_trains;
-                    Self::mark_start_time(st, move_trains, toggled);
+                    Self::mark_start_time(st, toggled);
+                }
+                // a dry run of the write, only when the marks have changed
+                let generation = st.ed.ws.pend.generation();
+                if st.ed.time_check.as_ref().is_none_or(|c| c.0 != generation) && !st.ed.extras.xml.is_empty() {
+                    let p = st.ed.ws.pend.swaps();
+                    let why = match p.scenario().props.start.map(|_| p.check(&st.ed.extras.xml, st.ed.file.time_base)) {
+                        Some(Err(Refusal::Time(why))) => Some(crate::scenario_vehicle_swap::time_refusal(why)),
+                        _ => None,
+                    };
+                    st.ed.time_check = Some((generation, why));
+                }
+                if let Some((_, Some(why))) = &st.ed.time_check {
+                    ui.colored_label(BAD, why);
                 }
                 if let Some(s) = season {
                     let old = st.ed.file.season.clone();
@@ -780,5 +814,37 @@ mod invalid_field_tests {
         assert_eq!(ed.invalid_field(), None);
         ed.time = "25:00".into();
         assert!(ed.invalid_field().is_some());
+    }
+}
+
+#[cfg(test)]
+mod start_box_tests {
+    use super::*;
+
+    /// The step the trains are moved by after typing `t` with the file at 08:00.
+    fn step(m: &mut ScenarioMarks, t: f32, choice: Option<bool>, toggled: bool) -> i64 {
+        mark_start(m, 28800.0, t, choice, toggled);
+        m.ops.iter().map(|o| if let TrainOp::Shift { secs, card: true, .. } = o { *secs } else { 0 }).sum()
+    }
+
+    #[test]
+    fn the_box_sets_itself_for_a_later_start_only() {
+        let mut m = ScenarioMarks::default();
+        assert_eq!(step(&mut m, 29400.0, None, false), 600);
+        assert_eq!(step(&mut m, 30000.0, None, false), 1200);
+        assert_eq!(step(&mut m, 28200.0, None, false), 0);
+        assert_eq!(step(&mut m, 29400.0, None, false), 600, "later again: the whole difference");
+        assert_eq!(step(&mut m, 28800.0, None, false), 0);
+        assert!(m.is_empty());
+    }
+
+    #[test]
+    fn a_click_on_the_box_counts() {
+        let mut m = ScenarioMarks::default();
+        assert_eq!(step(&mut m, 29400.0, None, false), 600);
+        assert_eq!(step(&mut m, 29400.0, Some(false), true), 0);
+        assert_eq!(step(&mut m, 30000.0, Some(false), false), 0);
+        assert_eq!(step(&mut m, 28200.0, Some(true), true), -600);
+        assert_eq!(step(&mut m, 27600.0, Some(true), false), -1200);
     }
 }

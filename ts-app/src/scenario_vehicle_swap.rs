@@ -19,6 +19,7 @@ use egui::FontId;
 use ts_core::scenario_consists::VehicleKind;
 use ts_core::vehicle_cache::{self as vc, CachedVehicle, VehicleCache, VehicleClass, Want};
 use ts_core::scenario_props::ScenarioSnapshot;
+use ts_core::scenario_time::TimeRefusal;
 use ts_core::vehicle_swap::{self as vs, NewVehicle, SwapReport, Target};
 use crate::vehicle_store::{class_label, want_label};
 
@@ -90,7 +91,16 @@ pub(crate) fn refusal_text(folder: &str, r: &Refusal, marks: &ScenarioMarks) -> 
             None => tf("Szenario {}: Fahrzeug {} in Consist {} ließ sich nicht ändern.", &[&folder, &v.pos, &v.consist]),
         },
         Refusal::Consist(c) => tf("Zug {} ließ sich nicht löschen", &[c]),
+        Refusal::Time(t) => time_refusal(*t),
         Refusal::Props(e) => format!("ScenarioProperties.xml: {e}"),
+    }
+}
+
+pub(crate) fn time_refusal(why: TimeRefusal) -> String {
+    match why {
+        TimeRefusal::BeforeStart { consist } => tf("Zug {}: eine Fahrplanzeit läge dann vor dem Szenariostart. Den Szenariostart früher oder den Zug später legen, oder beide zusammen verschieben.", &[&consist]),
+        TimeRefusal::NoStart { consist } => tf("Zug {}: eine Szenario-Startzeit ist nicht lesbar, die Fahrplanzeiten lassen sich nicht umrechnen.", &[&consist]),
+        TimeRefusal::NegativeStart { consist } => tf("Zug {}: die Startzeit würde negativ.", &[&consist]),
     }
 }
 

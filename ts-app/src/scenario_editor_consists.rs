@@ -232,7 +232,7 @@ impl App {
                     if ui.button(tr("Alle Startzeiten verschieben …")).on_hover_text(tr("Verschiebt die Startzeiten aller Züge dieses Szenarios und auf Wunsch die Szenario-Startzeit um dieselben Minuten.")).clicked() {
                         st.ed.dialog = Some(Dialog::Train(Train::ShiftAll(String::new(), true, true)));
                     }
-                    if ui.button(tr("Startzeit und Geschwindigkeit ändern …")).on_hover_text(tr("Fahrplanzeiten und Fahrbefehl-Timer bleiben unverändert.")).clicked() {
+                    if ui.button(tr("Startzeit und Geschwindigkeit ändern …")).on_hover_text(tr("Die Fahrplanzeiten von KI-Zügen wandern mit ihrer Startzeit.")).clicked() {
                         st.ed.dialog = Some(Dialog::Train(Train::EditTrains(String::new(), String::new(), true)));
                     }
                     // the rules write at once: not while marks refer to the file as it is
@@ -356,12 +356,12 @@ impl App {
                 r
             }
             Train::Number(t) => dialog(&ctx, &tr("Fahrzeugnummer ändern"), &tr("Setzt die UniqueNumber des gewählten Fahrzeugs (mindestens 3 Zeichen)."), &tr("OK"), false, |ui| field(ui, &tr("Neue Nummer"), t, "", 200.0)),
-            Train::ShiftAll(m, trains, start) => dialog(&ctx, &tr("Alle Startzeiten verschieben"), &tr("Jeder Wert wird genau einmal verschoben, ohne Umbruch bei 24 h; ein negatives Ergebnis wird abgelehnt. Die Fahrplanzeiten sind relativ zum Zugstart gespeichert und wandern mit den Zugstartzeiten mit."), &tr("OK"), false, |ui| {
+            Train::ShiftAll(m, trains, start) => dialog(&ctx, &tr("Alle Startzeiten verschieben"), &tr("Jeder Wert wird genau einmal verschoben, ohne Umbruch bei 24 h. Die Fahrplanzeiten von KI-Zügen wandern mit deren Startzeit; wird nur der Szenariostart verschoben, behalten sie ihre Uhrzeiten. Der Spielerfahrplan wandert mit dem Szenariostart. Eine negative Startzeit oder eine Fahrplanzeit vor dem Szenariostart wird abgelehnt."), &tr("OK"), false, |ui| {
                 field(ui, &tr("± Minuten"), m, &tr("z. B. 10 oder -15"), 90.0);
                 ui.checkbox(trains, tr("Zugstartzeiten (mit ihren Fahrplänen)"));
                 ui.checkbox(start, tr("Startzeit des Szenarios"));
             }),
-            Train::EditTrains(min, mph, player) => dialog(&ctx, &tr("Startzeit und Geschwindigkeit ändern"), &tr("Fahrplanzeiten und Fahrbefehl-Timer bleiben unverändert. Leere Felder bleiben unverändert."), &tr("OK"), false, |ui| {
+            Train::EditTrains(min, mph, player) => dialog(&ctx, &tr("Startzeit und Geschwindigkeit ändern"), &tr("Die Fahrplanzeiten von KI-Zügen wandern mit ihrer Startzeit; der Spielerfahrplan und die Fahrbefehl-Timer bleiben unverändert. Leere Felder bleiben unverändert."), &tr("OK"), false, |ui| {
                 field(ui, &tr("Startzeit verschieben (Min.)"), min, &tr("z. B. 10 oder -15"), 90.0);
                 field(ui, &tr("Startgeschwindigkeit (mph)"), mph, &tr("z. B. 30"), 90.0);
                 ui.checkbox(player, tr("Nur den Spieler-Zug ändern"));
@@ -480,12 +480,12 @@ impl App {
         let xml = st.ed.extras.xml.clone();
         let generation = st.ed.ws.pend.generation();
         let steps = st.ed.ws.pend.swaps().step_count();
-        let fitted = !xml.is_empty() && st.ed.ws.pend.swaps().check(&xml).is_ok();
+        let fitted = !xml.is_empty() && st.ed.ws.pend.swaps().check(&xml, st.ed.file.time_base).is_ok();
         f(self, st);
         if !fitted || st.ed.ws.pend.generation() == generation {
             return;
         }
-        if let Err(r) = st.ed.ws.pend.swaps().check(&xml) {
+        if let Err(r) = st.ed.ws.pend.swaps().check(&xml, st.ed.file.time_base) {
             let why = crate::scenario_vehicle_swap::refusal_text(folder, &r, st.ed.ws.pend.swaps().scenario());
             // one action may be several steps
             while st.ed.ws.pend.swaps().step_count() > steps && st.ed.ws.pend.undo() {}
@@ -569,11 +569,13 @@ impl App {
                 let (src, n) = (src.ok_or_else(choose)?, n.trim().parse::<usize>().ok().filter(|n| *n > 0).ok_or_else(choose)?);
                 let fragment = list.as_ref().and_then(|(_, xml)| scc::consist_block(xml, n)).ok_or_else(|| tr("Consist-Nummer nicht vorhanden."))?;
                 this.ok_or_else(gone)?;
+                // the times of the taken train count from the start of the source scenario
+                let start = ts_core::scenario_fields::scenario_start(&self.route_dir(), &src);
                 let from = self.scenarios.iter().find(|s| s.folder == src).map(|s| s.name.clone()).unwrap_or(src);
                 st.ed.ws.pend.change(None, |m| {
                     expect(m, &file, c);
                     m.gone.remove(&c);
-                    m.push(TrainOp::Replace { consist: c, from, fragment: fragment.into() });
+                    m.push(TrainOp::Replace { consist: c, from, fragment: fragment.into(), start });
                 });
                 st.ed.vehicles_sel.clear();
             }
