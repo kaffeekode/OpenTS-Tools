@@ -2,6 +2,9 @@
 
 ## 2026.12.26
 
+### Improved
+- The installed assets are read faster at startup
+
 ### Fixed
 - Vehicles and objects in linked folders (moved to another drive) were reported as missing
 - Archives that cannot be read are now named instead of being skipped silently

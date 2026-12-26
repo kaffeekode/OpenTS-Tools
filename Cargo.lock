@@ -3739,6 +3739,7 @@ dependencies = [
  "png",
  "quick-xml 0.42.0",
  "rayon",
+ "same-file",
  "serde_json",
  "sha2",
  "thiserror 2.0.21",
