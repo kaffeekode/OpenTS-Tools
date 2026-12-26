@@ -381,17 +381,7 @@ impl App {
                                 }
                             });
                             if !places.is_empty() {
-                                egui::CollapsingHeader::new(tr("Vorkommen")).id_salt("Vorkommen").show(ui, |ui| {
-                                    for p in places {
-                                        ui.monospace(match p.position {
-                                            Some(q) => format!(
-                                                "({}) Tile {}, {} · X {:.1} · Z {:.1} · {}",
-                                                p.kind.label(), q.tile_x, q.tile_z, q.x, q.z, p.file
-                                            ),
-                                            None => format!("({}) {}", p.kind.label(), p.file),
-                                        });
-                                    }
-                                });
+                                occurrences(ui, m, &places);
                             }
                             let in_route_file = self.report.as_ref().is_some_and(|(r, _)| r.missing.contains(m));
                             let all: Vec<_> = content.missing_places.iter().filter(|p| &p.path == m).collect();
@@ -831,5 +821,57 @@ impl App {
         if let Some((label, f)) = task {
             self.spawn_task(&label, f);
         }
+    }
+}
+
+/// The places of one missing asset, folded. The id carries the path: with one shared id no header of several rows opens.
+fn occurrences(ui: &mut egui::Ui, path: &str, places: &[&ts_core::content::MissingPlace]) -> egui::Response {
+    egui::CollapsingHeader::new(tr("Vorkommen")).id_salt(("Vorkommen", path)).show(ui, |ui| {
+        for p in places {
+            ui.monospace(match p.position {
+                Some(q) => format!(
+                    "({}) Tile {}, {} · X {:.1} · Z {:.1} · {}",
+                    p.kind.label(), q.tile_x, q.tile_z, q.x, q.z, p.file
+                ),
+                None => format!("({}) {}", p.kind.label(), p.file),
+            });
+        }
+    })
+    .header_response
+}
+
+#[cfg(test)]
+mod tests {
+    use eframe::egui;
+
+    #[test]
+    fn a_click_opens_the_occurrences_of_one_of_several_missing_assets() {
+        let ctx = egui::Context::default();
+        let place = ts_core::content::MissingPlace { path: "a".into(), kind: ts_core::content::ItemKind::Scenery, file: "f".into(), position: None, packed: false };
+        let mut rects = [egui::Rect::NOTHING; 2];
+        let mut heights = [0.0_f32; 2];
+        let mut run = |events: Vec<egui::Event>, rects: &mut [egui::Rect; 2], heights: &mut [f32; 2]| {
+            let input = egui::RawInput { screen_rect: Some(egui::Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(600.0, 600.0))), events, ..Default::default() };
+            let mut out = ctx.run_ui(input, |ui| {
+                for (i, path) in ["a", "b"].into_iter().enumerate() {
+                    let row = egui::Frame::new().show(ui, |ui| super::occurrences(ui, path, &[&place]));
+                    rects[i] = row.inner.rect;
+                    heights[i] = row.response.rect.height();
+                }
+            });
+            out.textures_delta.clear();
+        };
+        run(Vec::new(), &mut rects, &mut heights);
+        let closed = heights[0];
+        let pos = rects[0].center();
+        let button = |pressed| egui::Event::PointerButton { pos, button: egui::PointerButton::Primary, pressed, modifiers: Default::default() };
+        run(vec![egui::Event::PointerMoved(pos)], &mut rects, &mut heights);
+        run(vec![button(true)], &mut rects, &mut heights);
+        run(vec![button(false)], &mut rects, &mut heights);
+        for _ in 0..30 {
+            run(Vec::new(), &mut rects, &mut heights);
+        }
+        assert!(heights[0] > closed, "the clicked row opens");
+        assert_eq!(heights[1], closed, "the other row stays closed");
     }
 }

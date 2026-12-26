@@ -1,5 +1,10 @@
 # What's new
 
+## 2026.12.27
+
+### Fixed
+- "Missing assets": "Occurrences" did not open when several assets were missing
+
 ## 2026.12.26.2
 
 ### Fixed

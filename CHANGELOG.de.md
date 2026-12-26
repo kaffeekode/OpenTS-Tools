@@ -1,5 +1,10 @@
 # Was ist neu?
 
+## 2026.12.27
+
+### Behoben
+- „Fehlende Assets“: „Vorkommen“ ließ sich bei mehreren fehlenden Assets nicht aufklappen
+
 ## 2026.12.26.2
 
 ### Behoben
