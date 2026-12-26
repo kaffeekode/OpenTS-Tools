@@ -840,6 +840,9 @@ impl App {
             ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
                 let r = theme::icon_button(ui, Icon::Dots, MUTED, true).on_hover_text(tr("Weitere Aktionen"));
                 egui::Popup::menu(&r).show(|ui| self.more_menu(ui, st, consists));
+                if quiet(ui, &format!("⟳ {}", tr("Neu laden"))).on_hover_text(tr("Liest Scenario.bin noch einmal.")).clicked() {
+                    st.ed.reload_consists = true;
+                }
             });
         });
         ui.add_space(4.0);
@@ -987,16 +990,12 @@ impl App {
         resp
     }
 
-    /// The menu "⋯" of the trains: remember them for a comparison, read them again.
+    /// The menu "⋯" of the trains: remember them for a comparison, replace several by a train set.
     fn more_menu(&self, ui: &mut egui::Ui, st: &mut ScenUi, consists: &[ScenarioConsist]) {
         if ui.add_enabled(!consists.is_empty(), egui::Button::new(tr("Als Vergleich A merken"))).on_hover_text(tr("Danach ein anderes Szenario öffnen; der Vergleich steht unter Eigenschaften › Züge-Aktionen.")).clicked() {
             let name = self.scenarios.iter().find(|s| Some(&s.folder) == self.scen_folder(st).as_ref()).map(|s| s.name.clone()).unwrap_or_default();
             st.cmp = Some((name, consists.to_vec()));
             st.ed.msg = Some((tr("Vergleich A gemerkt. Jetzt ein anderes Szenario öffnen."), true));
-            ui.close();
-        }
-        if ui.button(tr("Neu laden")).on_hover_text(tr("Liest Scenario.bin noch einmal.")).clicked() {
-            st.ed.reload_consists = true;
             ui.close();
         }
         if ui.add_enabled(!consists.is_empty(), egui::Button::new(tr("Mehrere Züge durch Verband ersetzen …"))).clicked() {
