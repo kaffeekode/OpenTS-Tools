@@ -643,6 +643,14 @@ fn walk_folder(assets_root: &Path, pack: &Path, dir: &Path, above: &[Handle]) ->
     out
 }
 
+/// A 7z file without packed data: its start header says the file list begins right behind it.
+fn is_empty_7z(path: &Path) -> bool {
+    let mut head = [0u8; 32];
+    File::open(path).and_then(|mut f| std::io::Read::read_exact(&mut f, &mut head)).is_ok()
+        && head[..6] == [0x37, 0x7A, 0xBC, 0xAF, 0x27, 0x1C]
+        && head[12..20] == [0; 8]
+}
+
 /// Appends the entries of every file inside an `.ap` archive. A broken archive
 /// never aborts a scan.
 /// Returns `false` when the archive or one of its entries could not be read.
@@ -653,7 +661,8 @@ fn read_archive(ap: &Path, ap_rel: &str, entries: &mut Vec<Entry>, archives: &mu
     };
     let Ok(file) = File::open(ap) else { return false };
     let Ok(mut zip) = zip::ZipArchive::new(file) else {
-        return false;
+        // the game ships an empty 7z under this extension: nothing in it, nothing to report
+        return is_empty_7z(ap);
     };
     let id = archives.len() as u32;
     let prefix = if parent.is_empty() {
@@ -830,6 +839,9 @@ mod missing_tests {
         std::fs::create_dir_all(assets.join("Prov")).unwrap();
         std::fs::write(pack.join("a.bin"), "x").unwrap();
         std::fs::write(assets.join("Prov").join("broken.ap"), "not a zip").unwrap();
+        let mut empty_7z = [0u8; 32];
+        empty_7z[..6].copy_from_slice(&[0x37, 0x7A, 0xBC, 0xAF, 0x27, 0x1C]);
+        std::fs::write(assets.join("Prov").join("empty.ap"), empty_7z).unwrap();
         #[cfg(windows)]
         let linked = std::process::Command::new("cmd").args(["/C", "mklink", "/J"]).arg(assets.join("Prov").join("Pack")).arg(&pack).output().is_ok_and(|o| o.status.success());
         #[cfg(unix)]
