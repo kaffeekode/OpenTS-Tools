@@ -23,7 +23,7 @@ use rayon::prelude::*;
 
 use crate::consists::{element_range, to_serz_text};
 use crate::error::Result;
-use crate::route::{fix_serz_text, BlueprintRef};
+use crate::route::{fix_serz_text, serz_value, BlueprintRef};
 
 /// What to do with the item.
 #[derive(Debug, Clone)]
@@ -44,7 +44,7 @@ fn norm(s: &str) -> String {
 fn matches(body: &str, from: &BlueprintRef) -> bool {
     let field = |tag: &str| {
         element_range(body, tag, 0)
-            .map(|(a, b, _)| norm(&fix_serz_text(&body[a..b])))
+            .map(|(a, b, _)| norm(&serz_value(&body[a..b])))
             .unwrap_or_default()
     };
     field("Provider") == norm(&from.provider) && field("Product") == norm(&from.product) && field("BlueprintID") == norm(&from.id)
@@ -255,6 +255,10 @@ pub struct TilePlan {
 #[derive(Debug, Clone, Default)]
 pub struct SubstitutePlan {
     pub tiles: Vec<TilePlan>,
+    /// Loose tiles that could not be read, with the reason: they were not looked at.
+    pub unreadable: Vec<(PathBuf, String)>,
+    /// Scenery tiles that exist only inside an `.ap` of the route: not looked at, they cannot be changed.
+    pub packed_tiles: usize,
 }
 
 impl SubstitutePlan {
@@ -273,27 +277,48 @@ fn stamp(path: &Path) -> (u64, Option<SystemTime>) {
 /// Counts what would change in the loose scenery tiles of the route (nothing is written). `cache` is the shared
 /// conversion cache. Tiles that only exist inside an `.ap` are not looked at: they cannot be changed.
 pub fn plan_route(route_dir: &Path, serz: &Path, cache: &Path, from: &BlueprintRef, action: &Substitution) -> Result<SubstitutePlan> {
-    fs::create_dir_all(cache)?;
-    let tiles = crate::content::loose_compiled(route_dir, &["Scenery"]);
-    let needle = fix_serz_text(&from.id).replace('/', "\\");
+    // serz64 crashes on forward slashes (a typed RailWorks folder may have them)
+    let back = |p: &Path| PathBuf::from(p.to_string_lossy().replace('/', "\\"));
+    let (route_dir, serz, cache) = (back(route_dir), back(serz), back(cache));
+    fs::create_dir_all(&cache)?;
+    let tiles = crate::content::loose_compiled(&route_dir, &["Scenery"]);
+    let needle = from.id.replace('/', "\\");
     let file_name = needle.rsplit('\\').next().unwrap_or("").to_lowercase();
-    let mut plan: Vec<TilePlan> = tiles
+    // a cheap look first; a name with XML characters may be written in more than one way, so every tile is parsed then
+    let plain = !file_name.contains(['&', '<', '>', '"', '\'']);
+    let looked: Vec<std::result::Result<Option<TilePlan>, (PathBuf, String)>> = tiles
         .par_iter()
-        .filter_map(|(src, key)| {
-            let xml = crate::content::convert(serz, src, key, cache).ok()?;
-            let text = fs::read_to_string(xml).ok()?;
-            if !text.to_lowercase().contains(&file_name) {
-                return None;
+        .map(|(src, key)| {
+            // serz64 makes an empty document of a file that is no SERZ file, and says nothing
+            let mut magic = [0u8; 4];
+            fs::File::open(src).and_then(|mut f| std::io::Read::read_exact(&mut f, &mut magic)).map_err(|e| (src.clone(), e.to_string()))?;
+            if &magic != b"SERZ" {
+                return Err((src.clone(), "no SERZ header".to_string()));
+            }
+            let text = crate::content::convert(&serz, src, key, &cache)
+                .and_then(|xml| Ok(fs::read_to_string(xml)?))
+                .map_err(|e| (src.clone(), e.to_string()))?;
+            if plain && !fix_serz_text(&text).to_lowercase().contains(&file_name) {
+                return Ok(None);
             }
             let c = substitute_xml_ex(&text, from, action);
-            (c.changed > 0 || c.kept_nested > 0).then(|| {
+            Ok((c.changed > 0 || c.kept_nested > 0).then(|| {
                 let (len, modified) = stamp(src);
                 TilePlan { path: src.clone(), items: c.changed, kept_nested: c.kept_nested, len, modified }
-            })
+            }))
         })
         .collect();
-    plan.sort_by(|a, b| a.path.cmp(&b.path));
-    Ok(SubstitutePlan { tiles: plan })
+    let mut out = SubstitutePlan { packed_tiles: crate::content::packed_only(&route_dir, "Scenery"), ..Default::default() };
+    for r in looked {
+        match r {
+            Ok(Some(t)) => out.tiles.push(t),
+            Ok(None) => {}
+            Err(e) => out.unreadable.push(e),
+        }
+    }
+    out.tiles.sort_by(|a, b| a.path.cmp(&b.path));
+    out.unreadable.sort();
+    Ok(out)
 }
 
 /// Result for one tile of [`apply_plan`].
@@ -342,7 +367,7 @@ fn apply_tile(t: &TilePlan, from: &BlueprintRef, action: &Substitution, serz: &P
         Err(e) => return TileOutcome::Failed(format!("backup: {e}")),
     };
     let restore = |why: String| {
-        let ok = crate::editor::write_atomic(&t.path, &orig).is_ok() && fs::read(&t.path).ok().as_deref() == Some(orig.as_slice());
+        let ok = crate::editor::restore_bytes(&t.path, &orig);
         TileOutcome::Failed(if ok { why } else { format!("{why}; restoring failed, restore from {}", backup.display()) })
     };
     if let Err(e) = crate::editor::save_document(&t.path, &c.xml, serz, &work.join("save")) {
@@ -405,7 +430,7 @@ pub fn substitute_in_route(
     action: &Substitution,
 ) -> Result<SubstituteReport> {
     let plan = plan_route(route_dir, serz, cache, from, action)?;
-    let mut report = SubstituteReport::default();
+    let mut report = SubstituteReport { problems: plan.unreadable.clone(), ..Default::default() };
     for (path, r) in apply_plan(&plan, from, action, serz, work) {
         match r {
             TileOutcome::Done { items, .. } => {

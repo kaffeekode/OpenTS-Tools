@@ -70,7 +70,7 @@ use ts_core::route::BlueprintRef;
 use ts_core::dcsv::{parse_csv, read_dcsv_file, rows_to_csv, rows_to_dcsv};
 use ts_core::markers::read_markers;
 use ts_core::providers::provider_summary;
-use ts_core::substitute::{substitute_in_route, Substitution};
+use ts_core::substitute::Substitution;
 use ts_core::scenario_props::class_label;
 use ts_core::textures::{dds_to_tgpcdx, tgpcdx_to_dds};
 use ts_core::tools::{clone_scenario, delete_scenario, stock_of_all_routes, delete_route, new_route_id, route_index_rows, extract_properties, find_zero_length, make_writable, list_scenarios, unpack_ap, clear_temp, list_ap_files, package_assets, sdb_cache, stock_used, write_csv, CacheAction};
@@ -329,7 +329,6 @@ struct App {
     obj_query: String,
     track_delta: String,
     subst_to: String,
-    confirm_remove: Option<String>,
     obj_hits: Vec<ObjectHit>,
     obj_running: bool,
     clone_name: String,
@@ -436,7 +435,6 @@ impl App {
             obj_query: String::new(),
             track_delta: String::new(),
             subst_to: String::new(),
-            confirm_remove: None,
             obj_hits: Vec::new(),
             obj_running: false,
             clone_name: String::new(),
@@ -558,6 +556,14 @@ impl App {
         self.status = i18n::tr("Neu prüfen: Assets werden neu eingelesen …");
     }
 
+    /// Checks the selected route again after its files changed, with the index at hand; the old lists stay until then.
+    pub(crate) fn recheck_route(&mut self) {
+        let (Some(folder), Some(index), false) = (self.selected.clone(), self.index.clone(), self.checking) else { return };
+        if let Some(route) = self.routes.iter().find(|r| r.folder == folder).cloned() {
+            self.spawn_check(route, index);
+        }
+    }
+
     fn spawn_check(&mut self, route: RouteInfo, index: Arc<AssetIndex>) {
         self.checking = true;
         self.status = i18n::tf("Prüfe {} …", &[&route.display_name(&self.language)]);
@@ -617,22 +623,6 @@ impl App {
             let _job = job;
             let msg = task().unwrap_or_else(|e| i18n::tf("Fehler: {}", &[&e]));
             let _ = tx.send(Job::Message(msg));
-        });
-    }
-
-    /// Replaces or removes a missing scenery item in the loose tiles of the selected route.
-    fn run_substitution(&mut self, folder: String, from: BlueprintRef, action: Substitution) {
-        let root = PathBuf::from(self.railworks.trim());
-        let (dir, serz) = (root.join("Content").join("Routes").join(&folder), root.join("serz64.exe"));
-        let label = if matches!(action, Substitution::Remove) { "Entferne Objekt" } else { "Ersetze Objekt" };
-        self.spawn_task(label, move || {
-            let tmp = std::env::temp_dir();
-            let r = substitute_in_route(&dir, &serz, &tmp.join("ts-tools-subst-work"), &tmp.join("ts-tools-cache"), &from, &action)
-                .map_err(|e| e.to_string())?;
-            Ok(i18n::tf(
-                "{} Objekte in {} Tiles geändert (.bak je Tile). Route neu wählen, um erneut zu prüfen. Objekte in .ap-Tiles bleiben unverändert.",
-                &[&r.items_changed, &r.tiles_changed],
-            ))
         });
     }
 
@@ -896,15 +886,8 @@ impl App {
             };
         }
         if let Some((path, remove)) = subst_action {
-            self.confirm_remove = None;
-            let from = parse_blueprint_path(&path);
-            let to = parse_blueprint_path(&self.subst_to);
-            match (self.selected.clone(), from, remove, to) {
-                (Some(folder), Some(from), true, _) => self.run_substitution(folder, from, Substitution::Remove),
-                (Some(folder), Some(from), false, Some(to)) => self.run_substitution(folder, from, Substitution::Replace(to)),
-                (_, _, false, None) => self.status = i18n::tr(r"Bitte oben das Ersatz-Asset als Provider\Product\Pfad eintragen."),
-                _ => {}
-            }
+            // preview, confirmation, result and errors are the dialog's
+            self.redit.open_scene_planned(&path, remove, &self.subst_to);
         }
         if start_object_search && !self.obj_query.trim().is_empty() {
             if let Some(folder) = self.selected.clone() {

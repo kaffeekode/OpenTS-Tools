@@ -4,6 +4,12 @@
 
 ### Fixed
 - An empty archive of another format was reported as unreadable
+- Replacing assets in routes: objects with umlauts or & in their name were not found
+- "Missing assets": replace and remove now show a preview, the result and every tile that was not changed, with the reason. Where it cannot work (only in .ap, network files, RouteProperties) the row says so; track types lead to "Swap track type"
+- Replacing found nothing when the RailWorks folder was entered with /
+- The route is checked again after replacing; a tile changed out of an .ap no longer counts as missing
+- One unreadable file no longer aborts the route check; it is named instead
+- When a file could not be written, "restoring failed" was reported although nothing had changed
 
 ## 2026.12.26
 
