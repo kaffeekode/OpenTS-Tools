@@ -121,6 +121,11 @@ pub(crate) fn fix_serz_text(text: &str) -> String {
         .collect()
 }
 
+/// A name as it stands in converted XML, readable: entities resolved, then [`fix_serz_text`].
+pub(crate) fn serz_value(text: &str) -> String {
+    fix_serz_text(&quick_xml::escape::unescape(text).map(|t| t.into_owned()).unwrap_or_else(|_| text.to_string()))
+}
+
 /// The text of an entity or character reference (`&apos;`, `&#xDF;`).
 pub(crate) fn resolve_ref(r: &quick_xml::events::BytesRef<'_>) -> Option<String> {
     if let Ok(Some(c)) = r.resolve_char_ref() {

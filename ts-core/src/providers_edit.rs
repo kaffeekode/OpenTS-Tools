@@ -179,7 +179,7 @@ fn edit_numbered(route_dir: &Path, f: impl FnOnce(&str) -> (String, usize), chec
         .ok_or_else(|| io("Alle Sicherungen .bak..bak50 sind belegt".into()))?;
     std::fs::copy(&p, &backup)?;
     let put_back = |why: String| {
-        let ok = editor::write_atomic(&p, &orig).is_ok() && std::fs::read(&p).ok().as_deref() == Some(orig.as_slice());
+        let ok = editor::restore_bytes(&p, &orig);
         io(if ok { why } else { format!("{why}; Wiederherstellen fehlgeschlagen, Sicherung: {}", backup.display()) })
     };
     if let Err(e) = editor::write_atomic(&p, out.as_bytes()) {

@@ -143,6 +143,13 @@ pub fn write_atomic(path: &Path, bytes: &[u8]) -> Result<()> {
     Ok(())
 }
 
+/// Puts `orig` back into `path` after a failed write. A file that still holds these bytes is left alone: rewriting it
+/// would fail for the same reason as the write did (no right, open elsewhere) and look like a damaged file.
+pub(crate) fn restore_bytes(path: &Path, orig: &[u8]) -> bool {
+    let same = || fs::read(path).ok().as_deref() == Some(orig);
+    same() || (write_atomic(path, orig).is_ok() && same())
+}
+
 /// Copies `path` to `<path>.bak` unless that exists (a missing `path` is fine: nothing to keep).
 pub fn backup_once(path: &Path) -> Result<()> {
     if !path.is_file() {

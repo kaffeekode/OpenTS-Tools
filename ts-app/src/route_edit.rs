@@ -9,6 +9,7 @@
 use super::*;
 use crate::i18n::{tf, tr};
 use crate::theme::{self, *};
+use ts_core::content::{ItemKind, MissingPlace};
 use ts_core::substitute::{apply_plan, plan_route, SubstitutePlan, TileOutcome};
 use eframe::egui::Margin;
 use std::path::Path;
@@ -31,6 +32,79 @@ struct SceneDlg {
     plan: Option<SubstitutePlan>,
     results: Option<Vec<(PathBuf, TileOutcome)>>,
     error: Option<String>,
+    /// Start the preview at once (opened from the missing list).
+    auto: bool,
+}
+
+/// What the missing list can do about one missing blueprint of the route.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum RowFix {
+    /// Objects in loose scenery tiles: replace or remove them; `other` more uses stay.
+    Scenery { other: usize },
+    /// A track type in `Tracks.bin`: the track swap does it.
+    Track,
+    /// Only in loose loft, road or other network files: cannot be replaced here.
+    Network,
+    /// Only inside `.ap` archives.
+    Packed,
+    /// Named by `RouteProperties.xml`, not placed anywhere.
+    RouteFile,
+    Unknown,
+}
+
+pub(crate) fn row_fix(path: &str, places: &[&MissingPlace], in_route_file: bool) -> RowFix {
+    let scenery = places.iter().filter(|p| !p.packed && p.kind == ItemKind::Scenery).count();
+    let is_track = path.replace('/', "\\").to_lowercase().contains("\\railnetwork\\track\\");
+    if scenery > 0 {
+        RowFix::Scenery { other: places.len() - scenery }
+    } else if places.is_empty() {
+        if in_route_file { RowFix::RouteFile } else { RowFix::Unknown }
+    } else if is_track && places.iter().any(|p| !p.packed && p.kind == ItemKind::Track) {
+        RowFix::Track
+    } else if places.iter().any(|p| !p.packed) {
+        RowFix::Network
+    } else {
+        RowFix::Packed
+    }
+}
+
+/// The replacement as typed, in the form the tiles use (`Provider\Product\Path\Name.xml`).
+pub(crate) fn clean_target(text: &str) -> Option<BlueprintRef> {
+    let mut t = text.trim().replace('/', "\\");
+    let lower = t.to_ascii_lowercase();
+    for (compiled, source) in [(".bin", ".xml"), (".proxybin", ".proxyxml")] {
+        if lower.ends_with(compiled) {
+            t.truncate(t.len() - compiled.len());
+            t.push_str(source);
+        }
+    }
+    parse_blueprint_path(&t)
+}
+
+/// A reason of the core, with what it usually means.
+fn why_text(why: &str) -> String {
+    let hint = if why.contains("os error 5)") || why.contains("os error 32)") {
+        tr("Keine Schreibrechte, oder ein anderes Programm (Spiel, Editor, Virenscanner) hält die Datei offen.")
+    } else if why == "no SERZ header" {
+        tr("Keine gültige Spieldatei (kein SERZ-Kopf).")
+    } else if why == "changed since the preview" || why == "hit count differs from the preview" {
+        tr("Die Datei hat sich seit der Vorschau geändert.")
+    } else {
+        return why.to_string();
+    };
+    format!("{hint}\n{why}")
+}
+
+fn unreadable_list(ui: &mut egui::Ui, list: &[(PathBuf, String)]) {
+    if list.is_empty() {
+        return;
+    }
+    ui.colored_label(BAD, tf("{} Kacheln nicht lesbar und deshalb nicht geprüft:", &[&list.len()]));
+    egui::ScrollArea::vertical().id_salt("scene_unreadable").max_height(100.0).show(ui, |ui| {
+        for (p, why) in list {
+            ui.colored_label(BAD, format!("{}: {}", tile_name(p), why_text(why)));
+        }
+    });
 }
 
 /// Swap a track type of `Tracks.bin`.
@@ -87,7 +161,16 @@ impl RouteEdit {
     /// Opens the replace / remove dialog for a row of the used-assets list (`path` is `Provider\Product\Id`).
     pub(crate) fn open_scene(&mut self, path: &str, remove: bool) {
         let Some(from) = parse_blueprint_path(path) else { return };
-        self.scene = Some(SceneDlg { from, remove, to: String::new(), busy: false, plan: None, results: None, error: None });
+        self.scene = Some(SceneDlg { from, remove, to: String::new(), busy: false, plan: None, results: None, error: None, auto: false });
+    }
+
+    /// The same dialog with the replacement filled in and the preview started.
+    pub(crate) fn open_scene_planned(&mut self, path: &str, remove: bool, to: &str) {
+        self.open_scene(path, remove);
+        if let Some(d) = self.scene.as_mut() {
+            d.to = if remove { String::new() } else { to.trim().to_string() };
+            d.auto = remove || clean_target(to).is_some();
+        }
     }
 }
 
@@ -138,14 +221,20 @@ impl App {
                     }
                 }
                 Msg::SceneDone(res) => {
+                    let done = res.iter().filter(|(_, r)| matches!(r, TileOutcome::Done { .. })).count();
+                    self.status = if done == res.len() {
+                        tf("{} Kacheln geändert (nummerierte Sicherung je Kachel). Liste „Alle benutzten Assets“ neu laden.", &[&done])
+                    } else {
+                        tf("{} Kacheln geändert, {} nicht geändert. Die Gründe stehen im Fenster.", &[&done, &(res.len() - done)])
+                    };
                     if let Some(d) = self.redit.scene.as_mut() {
                         d.busy = false;
-                        d.plan = None;
-                        let done = res.iter().filter(|(_, r)| matches!(r, TileOutcome::Done { .. })).count();
-                        self.status = tf("{} Kacheln geändert (nummerierte Sicherung je Kachel). Liste „Alle benutzten Assets“ neu laden.", &[&done]);
                         d.results = Some(res);
                     }
                     self.invalidate_used_assets();
+                    if done > 0 {
+                        self.recheck_route();
+                    }
                 }
                 Msg::TrackScan(r) => {
                     if let Some(d) = self.redit.track.as_mut() {
@@ -165,10 +254,14 @@ impl App {
                     if let Some(d) = self.redit.track.as_mut() {
                         d.busy = false;
                         d.confirm = false;
+                        let written = r.is_ok();
                         if let Ok(done) = &r {
                             self.status = tf("{} Gleis-Einträge getauscht (Sicherung: {}).", &[&done.replaced, &tile_name(&done.backup)]);
                         }
                         d.result = Some(r);
+                        if written {
+                            self.recheck_route();
+                        }
                     }
                 }
             }
@@ -316,14 +409,14 @@ impl App {
         let root = PathBuf::from(self.railworks.trim());
         let (dir, serz) = (root.join("Content").join("Routes").join(&folder), root.join("serz64.exe"));
         let assets = root.join("Assets");
-        let to_ref = parse_blueprint_path(&d.to);
+        let to_ref = clean_target(&d.to);
         let to_exists = to_ref.as_ref().and_then(|t| self.index.as_ref().map(|ix| ts_core::compiled_alternatives(&t.path()).iter().any(|p| ix.contains_exact(p)))).unwrap_or(true);
         let action = match (d.remove, &to_ref) {
             (true, _) => Some(Substitution::Remove),
             (false, Some(t)) => Some(Substitution::Replace(t.clone())),
             _ => None,
         };
-        let mut start_plan = false;
+        let mut start_plan = std::mem::take(&mut d.auto);
         let mut apply = false;
         let mut close = false;
         let r = egui::Modal::new(egui::Id::unique("route_scene_dialog")).show(ctx, |ui| {
@@ -356,14 +449,23 @@ impl App {
             if let Some(res) = &d.results {
                 let ok = res.iter().filter(|(_, r)| matches!(r, TileOutcome::Done { .. })).count();
                 let items: usize = res.iter().map(|(_, r)| if let TileOutcome::Done { items, .. } = r { *items } else { 0 }).sum();
-                ui.colored_label(OK, tf("{} Objekte in {} Kacheln geändert.", &[&items, &ok]));
-                for (p, r) in res {
-                    match r {
-                        TileOutcome::Skipped(w) | TileOutcome::Failed(w) => {
-                            ui.colored_label(BAD, format!("{}: {}", tile_name(p), w));
+                let failed = res.len() - ok;
+                ui.colored_label(if failed == 0 { OK } else { WARN }, tf("{} Objekte in {} Kacheln geändert.", &[&items, &ok]));
+                if failed > 0 {
+                    ui.colored_label(BAD, tf("{} Kacheln wurden NICHT geändert:", &[&failed]));
+                }
+                egui::ScrollArea::vertical().id_salt("scene_failed").max_height(160.0).show(ui, |ui| {
+                    for (p, r) in res {
+                        match r {
+                            TileOutcome::Skipped(w) | TileOutcome::Failed(w) => {
+                                ui.colored_label(BAD, format!("{}: {}", tile_name(p), why_text(w))).on_hover_text(p.display().to_string());
+                            }
+                            TileOutcome::Done { .. } => {}
                         }
-                        TileOutcome::Done { .. } => {}
                     }
+                });
+                if let Some(p) = &d.plan {
+                    unreadable_list(ui, &p.unreadable);
                 }
             } else if let Some(e) = &d.error {
                 ui.colored_label(BAD, tf("Fehler: {}", &[e]));
@@ -381,6 +483,10 @@ impl App {
                         }
                     });
                 }
+                if p.packed_tiles > 0 {
+                    ui.colored_label(WARN, tf("{} Kacheln liegen nur in .ap-Archiven der Strecke: sie werden weder geprüft noch geändert.", &[&p.packed_tiles]));
+                }
+                unreadable_list(ui, &p.unreadable);
             } else if d.busy {
                 ui.horizontal(|ui| {
                     ui.spinner();
@@ -406,7 +512,10 @@ impl App {
                 }
             });
         });
-        if r.should_close() {
+        // while writing, the dialog stays: it is where the result and the errors appear
+        if d.busy && d.plan.is_some() {
+            close = false;
+        } else if r.should_close() {
             close = true;
         }
         if start_plan {
@@ -609,5 +718,32 @@ impl App {
             Some(false) => self.redit.delete = None,
             None => {}
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn place(kind: ItemKind, packed: bool) -> MissingPlace {
+        MissingPlace { path: String::new(), position: None, file: String::new(), kind, packed }
+    }
+
+    #[test]
+    fn a_row_offers_only_what_can_work() {
+        let (s, p, t, l) = (place(ItemKind::Scenery, false), place(ItemKind::Scenery, true), place(ItemKind::Track, false), place(ItemKind::Loft, false));
+        assert_eq!(row_fix("A\\B\\x.xml", &[&s, &p, &l], false), RowFix::Scenery { other: 2 });
+        assert_eq!(row_fix("A\\B\\x.xml", &[&p], false), RowFix::Packed);
+        assert_eq!(row_fix("A\\B\\RailNetwork\\Track\\x.xml", &[&t], false), RowFix::Track);
+        assert_eq!(row_fix("A\\B\\x.xml", &[&l], false), RowFix::Network);
+        assert_eq!(row_fix("A\\B\\x.xml", &[&t], false), RowFix::Network);
+        assert_eq!(row_fix("A\\B\\x.xml", &[], true), RowFix::RouteFile);
+    }
+
+    #[test]
+    fn a_typed_replacement_takes_the_form_of_the_tiles() {
+        let b = clean_target(" A/B/Scenery/x.BIN ").unwrap();
+        assert_eq!(b.path(), "A\\B\\Scenery\\x.xml");
+        assert!(clean_target("x.xml").is_none());
     }
 }

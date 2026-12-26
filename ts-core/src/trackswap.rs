@@ -15,7 +15,7 @@ use std::path::{Path, PathBuf};
 
 use crate::consists::{element_range, to_serz_text};
 use crate::error::{Error, Result};
-use crate::route::{fix_serz_text, BlueprintRef};
+use crate::route::{serz_value, BlueprintRef};
 
 const ABS: &str = "iBlueprintLibrary-cAbsoluteBlueprintID";
 /// Folder (inside the blueprint id, lower case) of the track blueprints.
@@ -29,7 +29,7 @@ pub struct TrackType {
 }
 
 fn field(body: &str, tag: &str) -> String {
-    element_range(body, tag, 0).map(|(a, b, _)| fix_serz_text(&body[a..b])).unwrap_or_default()
+    element_range(body, tag, 0).map(|(a, b, _)| serz_value(&body[a..b])).unwrap_or_default()
 }
 
 fn is_track(id: &str) -> bool {
@@ -146,7 +146,7 @@ pub fn swap_route(route_dir: &Path, serz: &Path, work: &Path, from: &BlueprintRe
     }
     let backup = backup_numbered(&file)?;
     let put_back = |why: String| -> Error {
-        let ok = crate::editor::write_atomic(&file, &orig).is_ok() && fs::read(&file).ok().as_deref() == Some(orig.as_slice());
+        let ok = crate::editor::restore_bytes(&file, &orig);
         io(if ok { why } else { format!("{why}; Wiederherstellen fehlgeschlagen, Sicherung: {}", backup.display()) })
     };
     if let Err(e) = crate::editor::save_document(&file, &new, serz, &work.join("save")) {

@@ -1,6 +1,7 @@
 //! The selected route: header, tabs and the content of each tab.
 
 use super::*;
+use crate::route_edit::RowFix;
 use crate::theme::{self, *};
 use eframe::egui::Margin;
 use ts_core::providers::ProviderUse;
@@ -87,7 +88,7 @@ impl App {
                 let Some(d) = &self.derived else { return };
                 let vehicles = self.route_missing_vehicles();
                 match d.total_missing() {
-                    0 if vehicles == 0 && !counting => {
+                    0 if vehicles == 0 && !counting && self.report.as_ref().is_none_or(|(_, c)| c.unreadable.is_empty()) => {
                         theme::chip(ui, tr("✓ Vollständig"), OK);
                     }
                     0 => {}
@@ -330,6 +331,7 @@ impl App {
     fn tab_missing(&mut self, ui: &mut egui::Ui) {
         let (Some((_, content)), Some(d)) = (&self.report, &self.derived) else { return };
         let scenarios = content.scenario_missing_assets();
+        let mut track = false;
 
         theme::titled_card(
             ui,
@@ -352,7 +354,15 @@ impl App {
                 if d.route_missing.is_empty() {
                     ui.colored_label(OK, tr("✓ Keine fehlenden Strecken-Assets."));
                 }
-                for m in &d.route_missing {
+                if !content.unreadable.is_empty() {
+                    ui.collapsing(RichText::new(tf("{} Dateien der Strecke nicht lesbar: ihre Assets fehlen in dieser Liste", &[&content.unreadable.len()])).color(WARN), |ui| {
+                        for (p, why) in &content.unreadable {
+                            ui.label(format!("{}: {why}", p.display()));
+                        }
+                    });
+                }
+                let target_ok = crate::route_edit::clean_target(&self.subst_to).is_some();
+                        for m in &d.route_missing {
                     let places: Vec<_> = content.missing_places.iter().filter(|p| &p.path == m).collect();
                     egui::Frame::new()
                         .fill(Color32::from_rgb(33, 28, 34))
@@ -380,21 +390,37 @@ impl App {
                                     }
                                 });
                             }
-                            ui.horizontal(|ui| {
-                                if ui.small_button(tr("Ersetzen")).clicked() {
-                                    self.pend.subst_action = Some((m.clone(), false));
-                                }
-                                if self.confirm_remove.as_deref() == Some(m.as_str()) {
-                                    if theme::danger_button(ui, &tr("Wirklich entfernen")).clicked() {
-                                        self.pend.subst_action = Some((m.clone(), true));
+                            let in_route_file = self.report.as_ref().is_some_and(|(r, _)| r.missing.contains(m));
+                            let all: Vec<_> = content.missing_places.iter().filter(|p| &p.path == m).collect();
+                            let note = |ui: &mut egui::Ui, text: String| {
+                                ui.label(RichText::new(text).color(MUTED).size(12.0));
+                            };
+                            match crate::route_edit::row_fix(m, &all, in_route_file) {
+                                RowFix::Scenery { other } => {
+                                    ui.horizontal(|ui| {
+                                        let replace = ui.add_enabled(target_ok, egui::Button::new(tr("Ersetzen …")).small());
+                                        if replace.on_disabled_hover_text(tr(r"Bitte oben das Ersatz-Asset als Provider\Product\Pfad eintragen.")).clicked() {
+                                            self.pend.subst_action = Some((m.clone(), false));
+                                        }
+                                        if ui.small_button(tr("Entfernen …")).clicked() {
+                                            self.pend.subst_action = Some((m.clone(), true));
+                                        }
+                                    });
+                                    if other > 0 {
+                                        note(ui, tf("{} weitere Vorkommen liegen in .ap-Archiven oder Netzdateien und bleiben unverändert.", &[&other]));
                                     }
-                                    if ui.small_button(tr("Abbrechen")).clicked() {
-                                        self.confirm_remove = None;
-                                    }
-                                } else if ui.small_button(tr("Entfernen …")).clicked() {
-                                    self.confirm_remove = Some(m.clone());
                                 }
-                            });
+                                RowFix::Track => {
+                                    note(ui, tr("Gleistyp: wird über „Gleistyp tauschen“ ersetzt."));
+                                    if ui.small_button(tr("Gleistyp tauschen …")).clicked() {
+                                        track = true;
+                                    }
+                                }
+                                RowFix::Network => note(ui, tr("Steht nur in Netzdateien (Lofts, Straßen, Gleisregeln): Ersetzen ist dort nicht möglich.")),
+                                RowFix::Packed => note(ui, tr("Liegt nur in .ap-Archiven der Strecke: Ersetzen ist nicht möglich.")),
+                                RowFix::RouteFile => note(ui, tr("Wird in RouteProperties.xml genannt: hier nicht ersetzbar.")),
+                                RowFix::Unknown => note(ui, tr("Keine Fundstelle: hier nicht ersetzbar.")),
+                            }
                         });
                 }
             },
@@ -447,6 +473,9 @@ impl App {
             }
             self.all_used_ui(ui);
         });
+            if track {
+            self.open_track_dialog();
+        }
     }
 
     fn tab_stock(&mut self, ui: &mut egui::Ui) {

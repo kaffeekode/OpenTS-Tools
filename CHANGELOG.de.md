@@ -4,6 +4,12 @@
 
 ### Behoben
 - Ein leeres Archiv in einem anderen Format wurde als nicht lesbar gemeldet
+- Asset ersetzen in Strecken: Objekte mit Umlauten oder & im Namen wurden nicht gefunden
+- „Fehlende Assets“: Ersetzen und Entfernen zeigen jetzt Vorschau, Ergebnis und jede nicht geänderte Kachel mit Grund. Wo es nicht geht (nur in .ap, Netzdateien, RouteProperties), steht das dabei; Gleistypen führen zu „Gleistyp tauschen“
+- Ersetzen fand nichts, wenn der RailWorks-Ordner mit / angegeben war
+- Nach dem Ersetzen wird die Strecke neu geprüft; eine geänderte Kachel aus einem .ap gilt nicht mehr als fehlend
+- Eine nicht lesbare Datei bricht die Streckenprüfung nicht mehr ab, sie wird genannt
+- Ließ sich eine Datei nicht schreiben, wurde fälschlich „Wiederherstellen fehlgeschlagen“ gemeldet
 
 ## 2026.12.26
 

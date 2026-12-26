@@ -44,6 +44,8 @@ pub struct ContentReport {
     pub blueprints: Vec<BlueprintRef>,
     /// Every occurrence of a blueprint the route itself is missing (one entry per use, like the report).
     pub missing_places: Vec<MissingPlace>,
+    /// Files that could not be read, with the reason: their assets are not in the lists.
+    pub unreadable: Vec<(PathBuf, String)>,
 }
 
 /// One placed occurrence of a missing blueprint.
@@ -55,6 +57,8 @@ pub struct MissingPlace {
     /// Name of the compiled file it was found in (a tile such as `-000047+000008.bin`).
     pub file: String,
     pub kind: ItemKind,
+    /// The file lies only inside an `.ap` archive of the route (it cannot be changed).
+    pub packed: bool,
 }
 
 /// What kind of tile the occurrence is in (the report says e.g. "(Road Item) on tile …").
@@ -89,7 +93,7 @@ fn kind_of(key: &str) -> ItemKind {
         ItemKind::Loft
     } else if lower.contains("\\track tiles\\") || lower.ends_with("\\tracks.bin") {
         ItemKind::Track
-    } else if lower.contains("\\scenery\\") {
+    } else if lower.contains("\\scenery\\") || lower.contains("|scenery\\") {
         ItemKind::Scenery
     } else {
         ItemKind::Other
@@ -214,9 +218,9 @@ pub fn check_content_in(
     // 2) Read the blueprint references of every file, in parallel, and sort them into the route itself and
     //    the scenario (task) they belong to. Binary files are read directly (no serz64, no XML on disk);
     //    if that fails for a file, it is converted with serz64 as before.
-    let per_file: Vec<FileRefs> = compiled
+    let per_file = compiled
         .par_iter()
-        .map(|(src, key)| -> Result<FileRefs> {
+        .map(|(src, key)| -> std::result::Result<FileRefs, (PathBuf, String)> { (|| -> Result<FileRefs> {
             let location = scenario_location(key, route_dir);
             let is_props = matches!(&location, Some((_, file)) if file.eq_ignore_ascii_case("ScenarioProperties.xml"));
             if !is_xml(src) && !is_props {
@@ -244,8 +248,22 @@ pub fn check_content_in(
                 scenario_name,
                 refs: extract_blueprints(&text)?,
             })
-        })
-        .collect::<Result<Vec<_>>>()?;
+        })().map_err(|e| (src.clone(), e.to_string())) })
+        .collect::<Vec<_>>();
+    // one broken file must not hide the whole list; when nothing can be read (no serz64), say so
+    if !per_file.is_empty() && per_file.iter().all(|f| f.is_err()) {
+        if let Some((_, why)) = per_file.iter().find_map(|f| f.as_ref().err()) {
+            return Err(Error::Io(io::Error::other(why.clone())));
+        }
+    }
+    let mut unreadable = Vec::new();
+    let per_file: Vec<FileRefs> = per_file
+        .into_iter()
+        .map(|f| f.unwrap_or_else(|e| {
+            unreadable.push(e);
+            FileRefs { scenario: None, scenario_name: None, refs: Vec::new(), vehicles: Vec::new() }
+        }))
+        .collect();
 
     let mut names: BTreeMap<String, String> = BTreeMap::new();
     let mut all: BTreeSet<BlueprintRef> = BTreeSet::new();
@@ -290,7 +308,7 @@ pub fn check_content_in(
                     .unwrap_or_default()
                     .into_iter()
                     .filter(|(b, _)| route_missing_set.contains(b.path().as_str()))
-                    .map(|(b, position)| MissingPlace { path: b.path(), position, file: file.clone(), kind })
+                    .map(|(b, position)| MissingPlace { path: b.path(), position, file: file.clone(), kind, packed: key.starts_with("ap|") })
                     .collect::<Vec<_>>()
             })
             .collect()
@@ -325,6 +343,7 @@ pub fn check_content_in(
         invalid,
         blueprints,
         missing_places,
+        unreadable,
     })
 }
 
@@ -491,15 +510,37 @@ pub(crate) fn extract_archive_compiled(route_dir: &Path, out: &Path, dirs: &[&st
     archives.sort();
     let mut all = Vec::new();
     for (n, ap) in archives.iter().enumerate() {
-        all.extend(extract_one_archive(ap, out, n, dirs)?);
+        all.extend(extract_one_archive(ap, out, n, dirs, route_dir)?);
     }
     Ok(all)
+}
+
+/// Number of compiled files of `dir` that lie only inside an `.ap` of the route (archives that cannot be opened count
+/// nothing).
+pub(crate) fn packed_only(route_dir: &Path, dir: &str) -> usize {
+    let prefix = format!("{}/", dir.to_ascii_lowercase());
+    let mut names = BTreeSet::new();
+    for e in fs::read_dir(route_dir).into_iter().flatten().flatten() {
+        let p = e.path();
+        if !p.extension().is_some_and(|x| x.eq_ignore_ascii_case("ap")) {
+            continue;
+        }
+        let Some(zip) = File::open(&p).ok().and_then(|f| zip::ZipArchive::new(f).ok()) else { continue };
+        for i in 0..zip.len() {
+            let Some(Ok(n)) = zip.name_for_index(i) else { continue };
+            let lower = n.replace('\\', "/").to_ascii_lowercase();
+            if lower.starts_with(&prefix) && is_bin(Path::new(&lower)) && !is_backup(Path::new(&lower)) && !route_dir.join(&*n).is_file() {
+                names.insert(lower);
+            }
+        }
+    }
+    names.len()
 }
 
 /// Extracts the compiled content entries of one archive. The archive is split
 /// across threads; each thread opens its own handle. `n` keeps file names of
 /// different archives apart.
-fn extract_one_archive(ap: &Path, out: &Path, n: usize, dirs: &[&str]) -> Result<Vec<(PathBuf, String)>> {
+fn extract_one_archive(ap: &Path, out: &Path, n: usize, dirs: &[&str], route_dir: &Path) -> Result<Vec<(PathBuf, String)>> {
     let ap = ap.to_path_buf();
     let ap_mtime = fs::metadata(&ap)
         .ok()
@@ -520,7 +561,8 @@ fn extract_one_archive(ap: &Path, out: &Path, n: usize, dirs: &[&str]) -> Result
                     .any(|d| lower.starts_with(&format!("{}/", d.to_ascii_lowercase())));
                 let plain_scenario_xml = is_xml(Path::new(&name)) && lower.starts_with("scenarios/");
                 let wanted = !entry.is_dir() && in_content && (is_bin(Path::new(&name)) || plain_scenario_xml) && !is_backup(Path::new(&name));
-                wanted.then_some((i, name))
+                // a loose file of the same name is what the game reads (e.g. a tile changed here or in the editor)
+                (wanted && !route_dir.join(&name).is_file()).then_some((i, name))
             })
             .collect()
     };
