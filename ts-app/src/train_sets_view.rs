@@ -344,6 +344,19 @@ impl App {
         }
     }
 
+    /// Stores a new own set from the vehicles of a train; `route` = the folder id it is listed for. A name that
+    /// is taken is refused, nothing is overwritten.
+    pub(crate) fn create_train_set(&mut self, name: &str, route: Option<String>, vehicles: Vec<sets::SetVehicle>) -> Result<(), String> {
+        let routes = route
+            .map(|id| {
+                let name = self.route_names().into_iter().find(|r| r.0.eq_ignore_ascii_case(&id)).map_or_else(|| id.clone(), |r| r.1);
+                RouteRef { id, name, extra: Default::default() }
+            })
+            .into_iter()
+            .collect();
+        change_file(&mut self.cons.sets, |l| l.put(None, name, routes, vehicles).map(drop))
+    }
+
     /// Saves the set open in the editor; on failure the changes stay. Returns whether it was written.
     pub(crate) fn save_train_set(&mut self, ed: &mut ConsistEdit) -> bool {
         let Some(set) = ed.set.as_mut() else { return false };

@@ -6,7 +6,7 @@ use super::*;
 use crate::i18n::{tf, tr};
 use crate::scenario_editor_consists::consist_label;
 use crate::scenario_editor_view::Section;
-use crate::scenario_list_view::{poll_slot, spawn_slot, ScenUi, Slot};
+use crate::scenario_list_view::{dialog, poll_slot, spawn_slot, ScenUi, Slot};
 use crate::scenario_workspace::full_path;
 use crate::theme::{self, *};
 use eframe::egui::{vec2, Key, KeyboardShortcut, Modifiers, Sense, Stroke, StrokeKind};
@@ -16,7 +16,8 @@ use std::time::{Instant, SystemTime};
 use ts_core::assets::normalize;
 use ts_core::installed_sets::InstalledSet;
 use ts_core::scenario_consists::{ScenarioConsist, VehicleKind};
-use ts_core::scenario_details::OrderKind;
+use ts_core::scenario_details::{OrderKind, ScenarioExtras};
+use ts_core::scenario_marks::TrainOp;
 use ts_core::set_replace::{self as sr, AffectedOrders, Found, Matcher, Outcome, Part, Place, Shown, Skip};
 use ts_core::swap_plan::PendingSwaps;
 use ts_core::train_sets::{self as sets, TrainSet, TrainSetList};
@@ -125,11 +126,93 @@ struct Win {
     focus: bool,
 }
 
+/// Why vehicles of a train cannot be saved as a set.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum NoSet {
+    Locked,
+    Gap,
+    TooFew,
+    Marked,
+}
+
+impl NoSet {
+    fn text(self) -> String {
+        match self {
+            NoSet::Locked => tr("Wird schon ersetzt oder gelöscht."),
+            NoSet::Gap => tr("Wähle mindestens 2 Fahrzeuge nebeneinander."),
+            NoSet::TooFew => tr("Ein Verband braucht mindestens 2 Fahrzeuge."),
+            NoSet::Marked => tr("Für diese Fahrzeuge sind Änderungen vorgemerkt. Erst speichern."),
+        }
+    }
+}
+
+/// The vehicles of train `c` of the file (all of them, or the `selection`) for a new set. A repainted vehicle is
+/// stored as its repaint. Marks that would make the set differ from what is shown after saving are refused.
+fn set_vehicles(pending: &PendingSwaps, c: &ScenarioConsist, extras: &ScenarioExtras, selection: Option<&BTreeSet<usize>>) -> Result<Vec<sets::SetVehicle>, NoSet> {
+    let marks = pending.scenario();
+    if marks.locked(c.index) {
+        return Err(NoSet::Locked);
+    }
+    let chosen: Vec<_> = c.vehicles.iter().filter(|v| selection.is_none_or(|s| s.contains(&v.pos))).collect();
+    if selection.is_some() && !side_by_side(&chosen.iter().map(|v| v.pos).collect::<Vec<_>>()) {
+        return Err(NoSet::Gap);
+    }
+    if chosen.len() < sets::MIN_VEHICLES {
+        return Err(if selection.is_some() { NoSet::Gap } else { NoSet::TooFew });
+    }
+    if marks.order.contains_key(&c.index) || marks.ops.iter().any(|o| matches!(o, TrainOp::LoadAll { .. })) {
+        return Err(NoSet::Marked);
+    }
+    let mut out = Vec::new();
+    for (k, v) in chosen.iter().enumerate() {
+        // behind the last vehicle of a selection something new does not belong to it
+        let inside = selection.is_none() || k + 1 < chosen.len();
+        let edited = pending.edit_of(c.index, v.pos).is_some_and(|e| e.flip || e.loaded.is_some() || (inside && (e.copies > 0 || !e.add.is_empty())));
+        if edited || pending.get(c.index, v.pos).is_some() || pending.is_deleted(c.index, v.pos) {
+            return Err(NoSet::Marked);
+        }
+        let details = extras.vehicles.get(&(c.index, v.pos));
+        let reskin = details.and_then(|d| d.reskin.as_ref()).filter(|r| !r.id.is_empty());
+        let mut vehicle = sets::SetVehicle::from(Vehicle { blueprint: reskin.unwrap_or(&v.blueprint).clone(), flipped: v.flipped });
+        // a repaint with a loading state could not be put into a train again
+        vehicle.loaded = details.and_then(|d| d.loaded).filter(|_| reskin.is_none());
+        out.push(vehicle);
+    }
+    Ok(out)
+}
+
+/// The open dialog "Als Zugverband speichern".
+struct SaveSet {
+    name: String,
+    this_route: bool,
+    vehicles: Vec<sets::SetVehicle>,
+    error: Option<String>,
+    focus: bool,
+}
+
+/// The menu entry "Als Zugverband speichern …" for train `consist`: whole, or the selected vehicles.
+pub(crate) fn save_set_entry(ui: &mut egui::Ui, st: &mut ScenUi, consist: usize, selected: bool) {
+    let Some(c) = st.ed.consists.as_ref().and_then(|l| l.iter().find(|c| c.index == consist)) else { return };
+    let vehicles = set_vehicles(st.ed.ws.pend.swaps(), c, &st.ed.extras, selected.then_some(&st.ed.vehicles_sel));
+    let r = ui.add_enabled(vehicles.is_ok(), egui::Button::new(tr("Als Zugverband speichern …")));
+    match vehicles {
+        Ok(vehicles) if r.clicked() => {
+            st.ed.ws.sets.save = Some(SaveSet { name: String::new(), this_route: false, vehicles, error: None, focus: true });
+            ui.close();
+        }
+        Ok(_) => {}
+        Err(why) => {
+            r.on_disabled_hover_text(why.text());
+        }
+    }
+}
+
 /// State of the sets in the scenario view; part of the state of the open scenario.
 #[derive(Default)]
 pub(crate) struct SetsUi {
     lib: Option<Lib>,
     win: Option<Win>,
+    save: Option<SaveSet>,
     /// A button or menu asked for the window: the train and what to replace.
     pub(crate) request: Option<(Option<usize>, Mode)>,
     index_asked: bool,
@@ -138,7 +221,7 @@ pub(crate) struct SetsUi {
 impl SetsUi {
     /// The window is open: the keys of the page belong to it.
     pub(crate) fn open(&self) -> bool {
-        self.win.is_some()
+        self.win.is_some() || self.save.is_some()
     }
 }
 
@@ -346,8 +429,42 @@ impl App {
         find_sets(lib, &chain).into_iter().map(|Found { start, len, set }| (lib.list.sets[set].name.clone(), at[start..start + len].to_vec())).collect()
     }
 
+    /// The dialog that stores vehicles of a train as an own set; the scenario is not changed.
+    fn save_set_dialog(&mut self, ctx: &egui::Context, st: &mut ScenUi) {
+        let Some(mut d) = st.ed.ws.sets.save.take() else { return };
+        let answer = dialog(ctx, &tr("Als Zugverband speichern"), &tf("{} Fahrzeuge", &[&d.vehicles.len()]), &tr("Speichern"), false, |ui| {
+            ui.label(tr("Name"));
+            let r = ui.add(egui::TextEdit::singleline(&mut d.name).desired_width(f32::INFINITY));
+            if std::mem::take(&mut d.focus) {
+                r.request_focus();
+            }
+            ui.checkbox(&mut d.this_route, tr("Für diese Strecke"));
+            if let Some(e) = &d.error {
+                ui.label(RichText::new(e).color(BAD));
+            }
+        });
+        match answer {
+            Some(true) => {
+                let route = d.this_route.then(|| self.route_dir().file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default());
+                match self.create_train_set(&d.name, route, d.vehicles.clone()) {
+                    // not `st.ed.msg`: that would end the undo of the last scenario save
+                    Ok(()) => {
+                        self.status = tf("Verband „{}“ gespeichert.", &[&d.name.trim()]);
+                        st.ed.ws.sets.lib = None;
+                        return;
+                    }
+                    Err(e) => d.error = Some(e),
+                }
+            }
+            Some(false) => return,
+            None => {}
+        }
+        st.ed.ws.sets.save = Some(d);
+    }
+
     /// Opens the window when asked for and draws it. `mark` = the scenario can be changed right now.
     pub(crate) fn sets_window(&mut self, ui: &mut egui::Ui, st: &mut ScenUi, folder: &str, mark: bool) {
+        self.save_set_dialog(ui.ctx(), st);
         if let Some((consist, mode)) = st.ed.ws.sets.request.take() {
             let selection: Vec<usize> = if consist.is_some() && consist == st.ed.consist_sel { st.ed.vehicles_sel.iter().copied().collect() } else { Vec::new() };
             st.ed.ws.sets.lib = None;
@@ -780,6 +897,10 @@ pub(crate) fn name_chips(ui: &mut egui::Ui, standing: &Standing) -> Option<Vec<u
 #[cfg(test)]
 mod tests {
     use super::*;
+    use ts_core::scenario_consists::ScenarioVehicle;
+    use ts_core::scenario_details::VehicleDetails;
+    use ts_core::swap_plan::Origin;
+    use ts_core::vehicle_swap::Target;
 
     #[test]
     fn own_sets_go_before_installed_consists() {
@@ -790,6 +911,64 @@ mod tests {
         let lib = Lib { route: String::new(), stamp: None, checked: Instant::now(), installed: 0, version: 0, own: 1, error: None, matcher, installed_matcher, texts: None, list };
         let chain: Vec<Option<Vehicle>> = ["a", "b", "c", "d", "e"].iter().map(|i| Some(vehicle(i))).collect();
         assert_eq!(find_sets(&lib, &chain), [Found { start: 1, len: 2, set: 0 }, Found { start: 3, len: 2, set: 2 }]);
+    }
+
+    #[test]
+    fn a_set_takes_the_vehicles_as_the_file_has_them_and_refuses_marked_ones() {
+        let bp = |id: &str| BlueprintRef { provider: "P".into(), product: "Q".into(), id: id.into() };
+        let vehicle = |pos: usize, id: &str, flipped| ScenarioVehicle { blueprint: bp(id), number: pos.to_string(), pos, flipped, kind: VehicleKind::Wagon };
+        let c = ScenarioConsist { index: 1, vehicles: vec![vehicle(1, "a", false), vehicle(2, "b", true), vehicle(3, "c", false)], has_driver: false, is_player: false, driven: None, service: None };
+        let mut extras = ScenarioExtras::default();
+        extras.vehicles.insert((1, 1), VehicleDetails { loaded: Some(true), ..Default::default() });
+        extras.vehicles.insert((1, 2), VehicleDetails { loaded: Some(true), reskin: Some(bp("skin")), ..Default::default() });
+        let get = |p: &PendingSwaps, sel: Option<&[usize]>| {
+            let sel: Option<BTreeSet<usize>> = sel.map(|s| s.iter().copied().collect());
+            set_vehicles(p, &c, &extras, sel.as_ref()).map(|v| v.into_iter().map(|v| (v.blueprint.id.clone(), v.flipped, v.loaded)).collect::<Vec<_>>())
+        };
+        let none = PendingSwaps::default();
+        // the repaint stays, without a loading state
+        assert_eq!(get(&none, None), Ok(vec![("a".into(), false, Some(true)), ("skin".into(), true, None), ("c".into(), false, None)]));
+        assert_eq!(get(&none, Some(&[2, 3])), Ok(vec![("skin".into(), true, None), ("c".into(), false, None)]));
+        assert_eq!(get(&none, Some(&[1, 3])), Err(NoSet::Gap));
+        assert_eq!(get(&none, Some(&[2])), Err(NoSet::Gap));
+
+        let marked = |f: &dyn Fn(&mut PendingSwaps)| {
+            let mut p = PendingSwaps::default();
+            f(&mut p);
+            p
+        };
+        let flip = marked(&|p| {
+            p.edit(1, 1, &bp("a"), |e| e.flip = true);
+        });
+        assert_eq!(get(&flip, None), Err(NoSet::Marked));
+        assert!(get(&flip, Some(&[2, 3])).is_ok());
+        let delete = marked(&|p| {
+            p.delete(&[(1, 2, bp("b"))]);
+        });
+        assert_eq!(get(&delete, Some(&[1, 2])), Err(NoSet::Marked));
+        let swap = marked(&|p| {
+            p.assign(&[Target { consist: 1, pos: 3, flipped: false, old: bp("c") }], &bp("d"), Origin::Manual);
+        });
+        assert_eq!(get(&swap, None), Err(NoSet::Marked));
+        // something new behind the last selected vehicle stands outside the selection, in between it does not
+        let insert = marked(&|p| {
+            p.edit(1, 2, &bp("b"), |e| e.copies = 1);
+        });
+        assert!(get(&insert, Some(&[1, 2])).is_ok());
+        assert_eq!(get(&insert, Some(&[2, 3])), Err(NoSet::Marked));
+        assert_eq!(get(&insert, None), Err(NoSet::Marked));
+        let order = marked(&|p| {
+            p.change(None, |m| {
+                m.order.insert(1, vec![(2, 0), (1, 0), (3, 0)]);
+            });
+        });
+        assert_eq!(get(&order, None), Err(NoSet::Marked));
+        let gone = marked(&|p| {
+            p.change(None, |m| {
+                m.gone.insert(1, false);
+            });
+        });
+        assert_eq!(get(&gone, None), Err(NoSet::Locked));
     }
 
     #[test]

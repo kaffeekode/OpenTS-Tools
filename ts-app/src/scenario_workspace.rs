@@ -1052,6 +1052,7 @@ impl App {
         }
         crate::scenario_details_view::train_menu_orders(ui, st);
         ui.separator();
+        crate::scenario_sets_view::save_set_entry(ui, st, c.index, false);
         ui.add_enabled_ui(mark && !deleted, |ui| {
             if ui.button(tr("Umbenennen …")).on_hover_text(tr("Setzt den Dienstnamen in EN/FR/IT/DE/ES.")).clicked() {
                 st.ed.dialog = Some(Dialog::Train(Train::Rename(name)));
@@ -1707,6 +1708,7 @@ impl App {
                     st.ed.ws.sets.request = Some((Some(c.index), crate::scenario_sets_view::Mode::Selection));
                     ui.close();
                 }
+                crate::scenario_sets_view::save_set_entry(ui, st, c.index, true);
                 ui.separator();
                 let doomed_one = st.ed.vehicles_sel.first().is_some_and(|p| pending.is_deleted(c.index, *p));
                 ui.add_enabled_ui(mark && !locked && one && !doomed_one, |ui| {
