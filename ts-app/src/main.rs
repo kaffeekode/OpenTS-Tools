@@ -557,6 +557,7 @@ impl App {
         self.index = None;
         self.select_route(route);
         self.scen.page = old.page;
+        self.scen.cmp = old.cmp;
         self.scen.ed.section = old.ed.section;
         self.scen.ed.consist_sel = old.ed.consist_sel;
         // the marks of the open scenario (and a running save) stay

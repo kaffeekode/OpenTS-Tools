@@ -155,6 +155,8 @@ pub(crate) struct EditState {
     pub timetable: crate::timetable_view::TimetableUi,
     /// Read the consists again on the next frame.
     pub reload_consists: bool,
+    /// "Neu laden": read the installed assets again too (a vehicle may have been installed just now).
+    pub rescan_assets: bool,
     items: Option<Vec<si::ItemRow>>,
     items_pending: Option<Slot<Vec<si::ItemRow>>>,
 }

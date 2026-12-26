@@ -601,6 +601,10 @@ impl App {
             st.ed.ws.pend.request(Leave::Back);
         }
         self.scen = st;
+        if std::mem::take(&mut self.scen.ed.rescan_assets) {
+            // reads the scenario again as well; marks and the open page stay
+            self.refresh_checks();
+        }
     }
 
     /// Whether the message bar offers "Rückgängig": not while marks exist, they are positions in the file as it is
@@ -840,8 +844,8 @@ impl App {
             ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
                 let r = theme::icon_button(ui, Icon::Dots, MUTED, true).on_hover_text(tr("Weitere Aktionen"));
                 egui::Popup::menu(&r).show(|ui| self.more_menu(ui, st, consists));
-                if quiet(ui, &format!("⟳ {}", tr("Neu laden"))).on_hover_text(tr("Liest Scenario.bin noch einmal.")).clicked() {
-                    st.ed.reload_consists = true;
+                if quiet(ui, &format!("⟳ {}", tr("Neu laden"))).on_hover_text(tr("Liest das Szenario und die installierten Fahrzeuge noch einmal.")).clicked() {
+                    st.ed.rescan_assets = true;
                 }
             });
         });
