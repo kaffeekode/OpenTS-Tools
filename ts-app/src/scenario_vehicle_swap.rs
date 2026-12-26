@@ -324,6 +324,8 @@ impl App {
                     olds.push(t.old.clone());
                 }
             }
+            // a vehicle written again to lose its repaint is no swap to remember
+            olds.retain(|o| ts_core::assets::normalize(&o.path()) != ts_core::assets::normalize(&nv.blueprint.path()));
             for o in &olds {
                 self.swap_history.record(o, &nv.blueprint);
             }

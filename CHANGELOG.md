@@ -11,6 +11,9 @@
 - An empty archive of another format was reported as unreadable
 - Long messages after saving were cut off on the right
 - Before saving, “turned” was not always right for new and replaced vehicles
+- After swapping or inserting, the saved driven locomotive could be one the train did not have
+- Deleting the vehicle new ones are inserted behind left the new ones turned the wrong way
+- After changes to the player's train the scenario menu sometimes named the wrong vehicle as locomotive
 
 ## 2026.12.26
 

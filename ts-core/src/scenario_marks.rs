@@ -362,7 +362,7 @@ pub fn apply_scenario_xml_with(xml: &str, marks: &ScenarioMarks, edits: &[(usize
             TrainOp::Class { consist, class } => scc::set_service_class(&out, *consist, *class).or_else(|| if *class == 0 { scc::reset_service_class(&out, *consist) } else { None }),
             // written after the times have moved: typed values are meant as they are
             TrainOp::Stop { .. } => Some(out.clone()),
-            TrainOp::Player { consist } => match scc::set_player_consist(&out, *consist) {
+            TrainOp::Player { consist } => match scc::player_consist(&out, *consist, false) {
                 Ok((x, _)) => Some(x),
                 Err(PlayerRefusal::AlreadyPlayer) => continue,
                 Err(why) => return Err(Refusal::Op(i, Some(why))),
@@ -409,6 +409,15 @@ pub fn apply_scenario_xml_with(xml: &str, marks: &ScenarioMarks, edits: &[(usize
     }
     if !(edits.is_empty() && deletes.is_empty()) {
         out = scc::apply_marks_with(&out, edits, deletes, added).map_err(Refusal::Vehicle)?;
+    }
+    // the train made the player's has a locomotive, now that the new vehicles are in
+    if let Some((i, consist)) = marks.ops.iter().enumerate().rev().find_map(|(i, o)| match o {
+        TrainOp::Player { consist } => Some((i, *consist)),
+        _ => None,
+    }) {
+        if !scc::parse_scenario_consists(&out).iter().any(|c| c.index == consist && c.vehicles.iter().any(|v| v.kind == scc::VehicleKind::Engine)) {
+            return Err(Refusal::Op(i, Some(PlayerRefusal::NoEngine)));
+        }
     }
     // the new order comes last: by then every vehicle to be written is there, in the order of the file
     for (&consist, order) in &marks.order {
@@ -533,6 +542,52 @@ pub enum SaveError {
     RestoreFailed(String),
 }
 
+/// The text of the `Scenario.bin` as it is to be written, and `props` with what follows from the vehicle changes.
+/// The last value: wagon numbers were renewed.
+fn planned_scenario(xml: &str, mut props: Option<String>, loose_props: bool, input: &SaveInput, file_start: Option<f32>, report: &mut SaveReport) -> Result<(String, Option<String>, bool), SaveError> {
+    let failed = |e: String| SaveError::Failed(e);
+    let marks = input.marks;
+    let original = props.clone();
+    let mut text = xml.to_string();
+    let mut numbers = None;
+    if !input.jobs.is_empty() {
+        let swaps = vs::swap_text(&text, input.jobs, true, input.renew_numbers).map_err(failed)?;
+        if let Some(p) = &props {
+            if loose_props || marks.props.count() > 0 {
+                let (x, c) = crate::swap_fixup::update_props(p, &swaps.sets, &swaps.player);
+                let mut rep = swaps.report.clone();
+                rep.props = c;
+                report.swap = Some(rep);
+                props = Some(x);
+            }
+        }
+        if report.swap.is_none() {
+            report.swap = Some(swaps.report.clone());
+        }
+        numbers = (swaps.report.renumbered > 0).then_some(());
+        text = swaps.xml;
+    }
+    // a new vehicle whose kind is not known would keep the component of the vehicle it is copied from
+    let read = |bp: &BlueprintRef| input.added.iter().find(|n| crate::assets::normalize(&n.blueprint.path()) == crate::assets::normalize(&bp.path()));
+    for bp in input.edits.iter().flat_map(|e| &e.2.add) {
+        match read(bp) {
+            Some(n) if n.info.as_ref().is_some_and(|i| i.kind.is_some()) => {}
+            _ => return Err(failed(format!("{}: Blueprint nicht lesbar – das Fahrzeug lässt sich nicht einfügen, nichts geschrieben", bp.path()))),
+        }
+    }
+    let out = apply_scenario_xml_with(&text, marks, input.edits, input.deletes, input.added, file_start).map_err(SaveError::Refused)?;
+    let vehicles_change = !input.jobs.is_empty() || !input.deletes.is_empty() || input.edits.iter().any(|e| !e.2.add.is_empty());
+    if let (Some(p), Some(old), true) = (&props, &original, vehicles_change && (loose_props || marks.props.count() > 0)) {
+        let vehicles: Vec<&NewVehicle> = input.jobs.iter().map(|j| &j.1).chain(input.added).collect();
+        let (x, players) = crate::swap_fixup::follow_player(old, p, xml, &out, &vehicles);
+        if let Some(swap) = report.swap.as_mut() {
+            swap.props.player = players;
+        }
+        props = Some(x);
+    }
+    Ok((out, props, numbers.is_some()))
+}
+
 /// Writes all marks of scenario `folder` at once. Both new files are computed and checked first (the `Scenario.bin`
 /// compiled with `serz64` and read back); then each file that changes gets a numbered backup and both are written as
 /// one change: if one write fails, both keep their old bytes. Their `.MD5` files are deleted. For a scenario in an
@@ -581,34 +636,8 @@ pub fn save_marks_in(route_dir: &Path, folder: &str, input: &SaveInput, serz: &P
                 return Err(SaveError::Refused(Refusal::Stale(*c)));
             }
         }
-        let mut text = xml.clone();
-        let mut numbers = None;
-        if !input.jobs.is_empty() {
-            let swaps = vs::swap_text(&text, input.jobs, true, input.renew_numbers).map_err(failed)?;
-            if let Some(p) = &props {
-                if loose_props || marks.props.count() > 0 {
-                    let (x, c) = crate::swap_fixup::update_props(p, &swaps.sets, &swaps.player);
-                    let mut rep = swaps.report.clone();
-                    rep.props = c;
-                    report.swap = Some(rep);
-                    props = Some(x);
-                }
-            }
-            if report.swap.is_none() {
-                report.swap = Some(swaps.report.clone());
-            }
-            numbers = (swaps.report.renumbered > 0).then_some(());
-            text = swaps.xml;
-        }
-        // a new vehicle whose kind is not known would keep the component of the vehicle it is copied from
-        let read = |bp: &BlueprintRef| input.added.iter().find(|n| crate::assets::normalize(&n.blueprint.path()) == crate::assets::normalize(&bp.path()));
-        for bp in input.edits.iter().flat_map(|e| &e.2.add) {
-            match read(bp) {
-                Some(n) if n.info.as_ref().is_some_and(|i| i.kind.is_some()) => {}
-                _ => return Err(failed(format!("{}: Blueprint nicht lesbar – das Fahrzeug lässt sich nicht einfügen, nichts geschrieben", bp.path()))),
-            }
-        }
-        let out = apply_scenario_xml_with(&text, marks, input.edits, input.deletes, input.added, file_start).map_err(SaveError::Refused)?;
+        let (out, new_props, numbers) = planned_scenario(&xml, props.take(), loose_props, input, file_start, &mut report)?;
+        props = new_props;
         // only the start time is marked and no train has times to move: Scenario.bin stays as it is
         if marked_bin || out != xml {
             if !loose_bin {
@@ -617,7 +646,7 @@ pub fn save_marks_in(route_dir: &Path, folder: &str, input: &SaveInput, serz: &P
             let (bytes, back) = crate::editor::compile_checked(&out, serz, work).map_err(|e| failed(format!("Umwandeln fehlgeschlagen: {e}")))?;
             let stops_differ = marks.ops.iter().filter_map(TrainOp::consist).any(|c| stops::stops(&out, c) != stops::stops(&back, c));
             let near = |a: &[Vec<f32>], b: &[Vec<f32>]| a.len() == b.len() && a.iter().zip(b).all(|(a, b)| a.len() == b.len() && a.iter().zip(b).all(|(a, b)| (a - b).abs() < 0.01));
-            if stops_differ || !near(&stime::timetable_values(&out), &stime::timetable_values(&back)) || scc::parse_scenario_consists(&out) != scc::parse_scenario_consists(&back) || (numbers.is_some() && vs::number_counts(&out) != vs::number_counts(&back)) {
+            if stops_differ || !near(&stime::timetable_values(&out), &stime::timetable_values(&back)) || scc::parse_scenario_consists(&out) != scc::parse_scenario_consists(&back) || (numbers && vs::number_counts(&out) != vs::number_counts(&back)) {
                 return Err(failed("Prüfung der umgewandelten Datei fehlgeschlagen – nichts geschrieben".into()));
             }
             writes.push((bin_file, bytes));
@@ -885,5 +914,84 @@ mod tests {
         assert_eq!(apply_props(PROPS, &m).unwrap(), PROPS.replace(">Alt<", ">Neu<").replace("SUMMER", "WINTER"));
         assert!(apply_props(PROPS, &PropsMarks { day: Some(40), ..Default::default() }).is_err());
         assert!(apply_props(PROPS, &PropsMarks { year: Some(2000), ..Default::default() }).is_err(), "missing element");
+    }
+
+    fn entry_bp(id: &str) -> String {
+        format!("<iBlueprintLibrary-cAbsoluteBlueprintID><BlueprintSetID><iBlueprintLibrary-cBlueprintSetID><Provider>P</Provider><Product>Q</Product></iBlueprintLibrary-cBlueprintSetID></BlueprintSetID><BlueprintID>{id}</BlueprintID></iBlueprintLibrary-cAbsoluteBlueprintID>")
+    }
+
+    /// The player's train `vehicles`, its locomotive `driven` (counted among locomotives), named in the scenario menu as
+    /// `front`; the set `parts` goes into `ps` (empty: only vehicle `ps.0` gets the first part). Returns the `LocoBP` and
+    /// the English loco name the menu has afterwards.
+    fn menu_after(vehicles: &[&str], driven: usize, front: &str, parts: &[&str], ps: &[usize], single: Option<usize>) -> (String, String) {
+        let kind = |id: &str| if id.starts_with("loco") { scc::VehicleKind::Engine } else { scc::VehicleKind::Wagon };
+        let list: Vec<String> = vehicles.iter().enumerate().map(|(i, id)| vehicle(id, &format!("{i}00"), false).replace("</BlueprintID></cOwnedEntity>", "</BlueprintID><ReskinBlueprintID/><Name>x</Name></cOwnedEntity>")).collect();
+        let t = train(1, "A", 1, 25200, &list).replace("</Localisation-cUserLocalisedString>", "<Key>k1</Key></Localisation-cUserLocalisedString>").replace("<DriverEngineIndex d:type=\"sInt32\">0<", &format!("<DriverEngineIndex d:type=\"sInt32\">{driven}<"));
+        let xml = format!("<cRecordSet>{t}</cRecordSet>");
+        let props = format!("<cScenarioProperties><FrontEndDriverList><sDriverFrontEndDetails d:id=\"1\"><ServiceName><Localisation-cUserLocalisedString><Key>k1</Key></Localisation-cUserLocalisedString></ServiceName><LocoName><Localisation-cUserLocalisedString><English d:type=\"cDeltaString\">Old</English><Key>n</Key></Localisation-cUserLocalisedString></LocoName><LocoBP>{}</LocoBP><LocoAuthor>P</LocoAuthor><FilePath>P\\Q</FilePath></sDriverFrontEndDetails></FrontEndDriverList><RBlueprintSetPreLoad></RBlueprintSetPreLoad></cScenarioProperties>", entry_bp(front));
+        let new_vehicle = |bp: &BlueprintRef| {
+            let display = [("English".to_string(), format!("Name of {}", bp.id))].into();
+            NewVehicle { blueprint: bp.clone(), name: None, mass: None, info: Some(crate::swap_fixup::BlueprintInfo { kind: Some(kind(&bp.id)), display, ..Default::default() }) }
+        };
+        let file = scc::parse_scenario_consists(&xml);
+        let p = match single {
+            Some(pos) => {
+                let mut p = PendingSwaps::default();
+                p.assign(&[Target { consist: 1, pos, flipped: false, old: file[0].vehicles[pos - 1].blueprint.clone() }], &blueprint(parts[0]), crate::swap_plan::Origin::Manual);
+                p
+            }
+            None => {
+                let set: Vec<_> = parts.iter().map(|id| crate::set_replace::Part { blueprint: blueprint(id), flipped: false, loaded: None, kind: kind(id), reskin: false }).collect();
+                let place = crate::set_replace::Place { consist: 1, ranges: vec![(ps.to_vec(), false)] };
+                let (p, out) = crate::set_replace::replace(&PendingSwaps::default(), &xml, None, &file, &[place], &set);
+                assert_eq!(out[0].skip, None);
+                p
+            }
+        };
+        let jobs: Vec<(Vec<Target>, NewVehicle)> = p.jobs().into_iter().map(|(t, bp)| (t, new_vehicle(&bp))).collect();
+        let edits = p.edit_list();
+        let added: Vec<NewVehicle> = edits.iter().flat_map(|e| &e.2.add).map(new_vehicle).collect();
+        let input = SaveInput { jobs: &jobs, renew_numbers: false, edits: &edits, deletes: &p.deletions(), marks: p.scenario(), added: &added };
+        let (_, props, _) = planned_scenario(&xml, Some(props), true, &input, None, &mut SaveReport::default()).unwrap();
+        let props = props.unwrap();
+        let after = |a: &str, b: &str| props.split(a).nth(1).unwrap().split(b).next().unwrap().to_string();
+        let bp = after("<LocoBP>", "</LocoBP>");
+        (bp.split("<BlueprintID>").nth(1).unwrap().split('<').next().unwrap().to_string(), after("<English d:type=\"cDeltaString\">", "</English>"))
+    }
+
+    fn named(id: &str) -> (String, String) {
+        (id.into(), format!("Name of {id}"))
+    }
+
+    #[test]
+    fn the_scenario_menu_names_the_driven_locomotive_after_a_replacement() {
+        assert_eq!(menu_after(&["loco.xml", "a.xml"], 0, "loco.xml", &["b.xml", "loco2.xml"], &[1, 2], None), named("loco2.xml"));
+        assert_eq!(menu_after(&["a.xml", "a.xml", "loco.xml"], 0, "loco.xml", &["loco2.xml"], &[1, 2, 3], None), named("loco2.xml"));
+        assert_eq!(menu_after(&["loco.xml", "a.xml"], 0, "loco.xml", &["b.xml", "b.xml", "loco2.xml"], &[1, 2], None), named("loco2.xml"));
+        // a single wagon swapped to something else: nothing to say about the locomotive
+        assert_eq!(menu_after(&["loco.xml", "a.xml"], 0, "loco.xml", &["b.xml"], &[], Some(2)), ("loco.xml".into(), "Old".into()));
+    }
+
+    #[test]
+    fn the_scenario_menu_stays_when_another_locomotive_of_the_same_kind_is_swapped() {
+        assert_eq!(menu_after(&["loco.xml", "a.xml", "loco.xml"], 0, "loco.xml", &["loco2.xml"], &[], Some(3)), ("loco.xml".into(), "Old".into()));
+        assert_eq!(menu_after(&["loco.xml", "a.xml", "loco.xml"], 1, "loco.xml", &["loco2.xml"], &[], Some(3)), named("loco2.xml"));
+    }
+
+    #[test]
+    fn a_repaint_taken_off_by_a_set_is_gone_in_the_written_text() {
+        let skin = format!("<ReskinBlueprintID>{}</ReskinBlueprintID><Name>x</Name></cOwnedEntity>", entry_bp("skin.xml"));
+        let list = [vehicle("loco.xml", "100", false), vehicle("a.xml", "200", false).replace("</BlueprintID></cOwnedEntity>", &format!("</BlueprintID>{skin}"))];
+        let xml = format!("<cRecordSet>{}</cRecordSet>", train(1, "A", 1, 25200, &list));
+        let file = scc::parse_scenario_consists(&xml);
+        let set = [crate::set_replace::Part { blueprint: blueprint("a.xml"), flipped: false, loaded: None, kind: scc::VehicleKind::Wagon, reskin: false }];
+        let place = crate::set_replace::Place { consist: 1, ranges: vec![(vec![2], false)] };
+        let (p, out) = crate::set_replace::replace(&PendingSwaps::default(), &xml, None, &file, &[place], &set);
+        assert_eq!(out[0].skip, None);
+        let info = crate::swap_fixup::BlueprintInfo { kind: Some(scc::VehicleKind::Wagon), ..Default::default() };
+        let jobs: Vec<(Vec<Target>, NewVehicle)> = p.jobs().into_iter().map(|(t, bp)| (t, NewVehicle { blueprint: bp, name: None, mass: None, info: Some(info.clone()) })).collect();
+        let input = SaveInput { jobs: &jobs, renew_numbers: false, edits: &p.edit_list(), deletes: &p.deletions(), marks: p.scenario(), added: &[] };
+        let (text, _, _) = planned_scenario(&xml, None, false, &input, None, &mut SaveReport::default()).unwrap();
+        assert!(xml.contains("skin.xml") && !text.contains("skin.xml"));
     }
 }

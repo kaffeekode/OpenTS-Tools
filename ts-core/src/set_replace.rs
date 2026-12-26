@@ -8,12 +8,13 @@ use std::collections::{BTreeSet, HashMap};
 
 use crate::assets::normalize;
 use crate::consists::Vehicle;
-use crate::route::BlueprintRef;
+use crate::route::{fix_serz_text, BlueprintRef};
 use crate::scenario_consists::{parse_scenario_consists, ScenarioConsist, VehicleKind};
-use crate::scenario_marks::Refusal;
+use crate::scenario_details::{parse_extras, ScenarioExtras, WorkOrder};
+use crate::scenario_marks::{Refusal, TrainOp};
 use crate::swap_plan::{Origin, PendingSwaps};
 use crate::train_sets::TrainSet;
-use crate::vehicle_swap::Target;
+use crate::vehicle_swap::{list_entries, Target};
 
 /// One vehicle of the set that goes in.
 #[derive(Debug, Clone, PartialEq)]
@@ -58,6 +59,17 @@ pub enum Skip {
     Refused(Refusal),
     /// The tried result is not what was meant.
     Unexpected,
+    /// Driver instructions name vehicles of the train that would go or become another kind of vehicle.
+    Orders(AffectedOrders),
+}
+
+/// The driver instructions a replacement would break.
+#[derive(Debug, Clone, Default, PartialEq)]
+pub struct AffectedOrders {
+    /// The vehicle numbers concerned.
+    pub numbers: Vec<String>,
+    /// The orders (of any train of the scenario) naming them, each with only those numbers.
+    pub orders: Vec<WorkOrder>,
 }
 
 /// A vehicle of a train as it is after the marks.
@@ -120,8 +132,82 @@ fn same(a: &[Shown], b: &[(String, bool)]) -> bool {
     a.len() == b.len() && a.iter().zip(b).all(|(x, y)| normalize(&x.blueprint.path()) == y.0 && x.flipped == y.1)
 }
 
+/// What of the scenario text the marks have to respect.
+#[derive(Default)]
+struct Ties {
+    /// Vehicle numbers driver instructions of any train refer to.
+    ordered: BTreeSet<String>,
+    orders: Vec<WorkOrder>,
+    /// Vehicles (consist, position) with a repaint.
+    repainted: BTreeSet<(usize, usize)>,
+}
+
+impl Ties {
+    fn read(xml: &str) -> Self {
+        let extras = parse_extras(xml);
+        let mut ordered: BTreeSet<String> = extras.orders.iter().flat_map(|o| o.numbers.iter().cloned()).collect();
+        // also lists that belong to no work order shown
+        ordered.extend(list_entries(xml, 0, xml.len(), "RailVehicleNumber").into_iter().map(|(a, b)| fix_serz_text(xml[a..b].trim())).filter(|n| !n.is_empty()));
+        let repainted = extras.vehicles.iter().filter(|(_, v)| v.reskin.as_ref().is_some_and(|r| !r.id.is_empty())).map(|(k, _)| *k).collect();
+        Ties { ordered, orders: extras.orders, repainted }
+    }
+
+    /// The refusal for `numbers`, with the orders that name them.
+    fn broken(&self, numbers: BTreeSet<String>) -> Skip {
+        let orders = self
+            .orders
+            .iter()
+            .filter_map(|o| {
+                let named: Vec<String> = o.numbers.iter().filter(|n| numbers.contains(*n)).cloned().collect();
+                (!named.is_empty()).then(|| WorkOrder { numbers: named, ..o.clone() })
+            })
+            .collect();
+        Skip::Orders(AffectedOrders { numbers: numbers.into_iter().collect(), orders })
+    }
+}
+
+/// Which part goes onto which place of a range: pairs (part, place), both ascending. A part without a place is inserted
+/// behind the one before it, a place without a part is deleted. `need` = per place the kind its vehicle has to stay.
+/// From the front if that keeps every needed place, else the pairing with the most places that does.
+fn align(parts: &[Part], need: &[Option<VehicleKind>]) -> Option<Vec<(usize, usize)>> {
+    let (p, s) = (parts.len(), need.len());
+    let fits = |i: usize, j: usize| need[j].is_none_or(|k| parts[i].kind == k);
+    let front = p.min(s);
+    if (0..front).all(|i| fits(i, i)) && need[front..].iter().all(Option::is_none) {
+        return Some((0..front).map(|i| (i, i)).collect());
+    }
+    // best[i][j]: pairs still possible from part i and place j on, and the step to take (0 pair, 1 delete, 2 insert)
+    let mut best: Vec<Vec<Option<(usize, u8)>>> = vec![vec![None; s + 1]; p + 1];
+    best[p][s] = Some((0, 0));
+    for i in (0..=p).rev() {
+        for j in (0..=s).rev() {
+            if i == p && j == s {
+                continue;
+            }
+            let pair = (i < p && j < s && fits(i, j)).then(|| best[i + 1][j + 1].map(|b| (b.0 + 1, 0))).flatten();
+            let delete = (j < s && need[j].is_none()).then(|| best[i][j + 1].map(|b| (b.0, 1))).flatten();
+            // the first part of the set needs a place: nothing is inserted in front of the range
+            let insert = (i < p && i > 0).then(|| best[i + 1][j].map(|b| (b.0, 2))).flatten();
+            best[i][j] = [pair, delete, insert].into_iter().flatten().reduce(|a, b| if b.0 > a.0 { b } else { a });
+        }
+    }
+    let (mut i, mut j, mut out) = (0, 0, Vec::new());
+    while i < p || j < s {
+        match best[i][j]?.1 {
+            0 => {
+                out.push((i, j));
+                i += 1;
+                j += 1;
+            }
+            1 => j += 1,
+            _ => i += 1,
+        }
+    }
+    Some(out)
+}
+
 /// Marks one train in `p`.
-fn mark(p: &mut PendingSwaps, c: &ScenarioConsist, place: &Place, parts: &[Part]) -> Result<(), Skip> {
+fn mark(p: &mut PendingSwaps, c: &ScenarioConsist, place: &Place, parts: &[Part], ties: &Ties) -> Result<(), Skip> {
     if parts.is_empty() || parts.iter().any(|x| x.kind == VehicleKind::Unknown) {
         return Err(Skip::Unreadable);
     }
@@ -140,8 +226,12 @@ fn mark(p: &mut PendingSwaps, c: &ScenarioConsist, place: &Place, parts: &[Part]
     if !whole && chosen.iter().any(|x| p.edit_of(c.index, *x).is_some_and(|e| e.copies > 0 || !e.add.is_empty())) {
         return Err(Skip::NewVehicles);
     }
-    // the player's locomotive as marked so far
-    let driven = c.is_player.then(|| {
+    // the player's train as the marks have it, and its locomotive as marked so far
+    let is_player = marks.ops.iter().rev().find_map(|o| match o {
+        TrainOp::Player { consist } => Some(*consist == c.index),
+        _ => None,
+    });
+    let driven = is_player.unwrap_or(c.is_player).then(|| {
         let marked = c.vehicles.iter().find(|v| p.edit_of(c.index, v.pos).is_some_and(|e| e.drive)).map(|v| v.pos);
         let new = c.vehicles.iter().find(|v| p.edit_of(c.index, v.pos).is_some_and(|e| e.drive_new.is_some())).map(|v| v.pos);
         marked.or(new).or(c.driven)
@@ -150,58 +240,92 @@ fn mark(p: &mut PendingSwaps, c: &ScenarioConsist, place: &Place, parts: &[Part]
     // the range that takes over the player's cab
     let cab = driven.and_then(|d| place.ranges.iter().position(|r| r.0.contains(&d)));
     p.clear_vehicles(&chosen.iter().map(|x| (c.index, *x)).collect::<Vec<_>>());
+    let vehicle = |pos: usize| c.vehicles.iter().find(|v| v.pos == pos).ok_or(Skip::Locked);
     for (k, (ps, turned)) in place.ranges.iter().enumerate() {
         let parts = oriented(parts, *turned);
-        let n = ps.len().min(parts.len());
         let drive = if cab == Some(k) { Some(parts.iter().position(|x| x.kind == VehicleKind::Engine).ok_or(Skip::PlayerWithoutEngine)?) } else { None };
-        let vehicle = |pos: usize| c.vehicles.iter().find(|v| v.pos == pos).ok_or(Skip::Locked);
-        for i in 0..n {
-            let v = vehicle(ps[i])?;
-            let part = &parts[i];
+        let old = ps.iter().map(|x| vehicle(*x)).collect::<Result<Vec<_>, _>>()?;
+        let need: Vec<Option<VehicleKind>> = old.iter().map(|v| ties.ordered.contains(&v.number).then_some(v.kind)).collect();
+        let pairs = align(&parts, &need).ok_or_else(|| {
+            let lost = old.iter().enumerate().filter(|(j, _)| need[*j].is_some_and(|k| parts.get(*j).is_none_or(|x| x.kind != k))).map(|(_, v)| v.number.clone());
+            let mut lost: BTreeSet<String> = lost.collect();
+            // only the order of the set does not fit: every named vehicle of the range is concerned
+            if lost.is_empty() {
+                lost = old.iter().filter(|v| ties.ordered.contains(&v.number)).map(|v| v.number.clone()).collect();
+            }
+            ties.broken(lost)
+        })?;
+        for (n, &(i, j)) in pairs.iter().enumerate() {
+            let (v, part) = (old[j], &parts[i]);
+            let more = &parts[i + 1..pairs.get(n + 1).map_or(parts.len(), |x| x.0)];
             let target = Target { consist: c.index, pos: v.pos, flipped: v.flipped, old: v.blueprint.clone() };
-            p.assign(&[target], &part.blueprint, Origin::Manual);
+            if !part.reskin && ties.repainted.contains(&(c.index, v.pos)) && normalize(&v.blueprint.path()) == normalize(&part.blueprint.path()) {
+                p.assign_plain(&target, &part.blueprint);
+            } else {
+                p.assign(&[target], &part.blueprint, Origin::Manual);
+            }
             let flip = v.flipped != part.flipped;
-            let further = flip || part.loaded.is_some() || drive == Some(i) || (i + 1 == n && parts.len() > n);
-            if part.reskin && further {
+            let drive_here = drive == Some(i);
+            let drive_new = drive.and_then(|d| d.checked_sub(i + 1)).filter(|d| *d < more.len());
+            if part.reskin && (flip || part.loaded.is_some() || drive_here || !more.is_empty()) {
                 return Err(Skip::Reskin);
             }
             p.edit(c.index, v.pos, &v.blueprint, |e| {
                 e.flip = flip;
                 e.loaded = part.loaded;
-                e.drive = drive == Some(i);
-                if e.drive {
+                e.drive = drive_here;
+                if drive_here {
                     e.drive_new = None;
                 }
-            });
-        }
-        let gone: Vec<(usize, usize, BlueprintRef)> = ps[n..].iter().map(|x| vehicle(*x).map(|v| (c.index, v.pos, v.blueprint.clone()))).collect::<Result<_, _>>()?;
-        p.delete(&gone);
-        if parts.len() > n {
-            let anchor = vehicle(ps[n - 1])?;
-            // a new vehicle starts turned like the one it is inserted behind
-            let base = parts[n - 1].flipped;
-            let more = &parts[n..];
-            p.edit(c.index, anchor.pos, &anchor.blueprint, |e| {
-                e.add = more.iter().map(|x| x.blueprint.clone()).collect();
-                e.flip_new = more.iter().enumerate().filter(|(_, x)| x.flipped != base).map(|(j, _)| j).collect();
-                e.load_new = more.iter().enumerate().filter_map(|(j, x)| Some((j, x.loaded?))).collect();
-                e.drive_new = drive.and_then(|d| d.checked_sub(n));
-                if e.drive_new.is_some() {
-                    e.drive = false;
+                if !more.is_empty() {
+                    // a new vehicle starts turned like the one it is inserted behind
+                    e.add = more.iter().map(|x| x.blueprint.clone()).collect();
+                    e.flip_new = more.iter().enumerate().filter(|(_, x)| x.flipped != part.flipped).map(|(j, _)| j).collect();
+                    e.load_new = more.iter().enumerate().filter_map(|(j, x)| Some((j, x.loaded?))).collect();
+                    e.drive_new = drive_new;
+                    if drive_new.is_some() {
+                        e.drive = false;
+                    }
                 }
             });
         }
+        let gone: Vec<(usize, usize, BlueprintRef)> = old.iter().enumerate().filter(|(j, _)| !pairs.iter().any(|x| x.1 == *j)).map(|(_, v)| (c.index, v.pos, v.blueprint.clone())).collect();
+        p.delete(&gone);
     }
     Ok(())
 }
 
-/// Whether the tried text `out` holds train `c` as meant.
-fn verify(out: &[ScenarioConsist], before: &[ScenarioConsist], c: &ScenarioConsist, want: &[(String, bool)]) -> Result<(), Skip> {
+/// A tried write, read once for all trains it is checked for.
+struct Tried {
+    consists: Vec<ScenarioConsist>,
+    /// Only read when the scenario has repaints.
+    extras: Option<ScenarioExtras>,
+}
+
+/// Whether the tried write holds train `c` as meant.
+fn verify(tried: &Tried, before: &[ScenarioConsist], c: &ScenarioConsist, place: &Place, parts: &[Part], want: &[(String, bool)], ties: &Ties) -> Result<(), Skip> {
+    let out = &tried.consists;
     let new = out.iter().find(|x| x.index == c.index).ok_or(Skip::Unexpected)?;
     let old = before.iter().find(|x| x.index == c.index).ok_or(Skip::Unexpected)?;
     let got: Vec<Shown> = new.vehicles.iter().map(|v| Shown { blueprint: v.blueprint.clone(), flipped: v.flipped }).collect();
     if !same(&got, want) {
         return Err(Skip::Unexpected);
+    }
+    // the vehicles orders name are still there, each as what it was
+    let chosen = c.vehicles.iter().filter(|v| place.ranges.iter().any(|r| r.0.contains(&v.pos)));
+    let count = |x: &ScenarioConsist, n: &str, k: VehicleKind| x.vehicles.iter().filter(|v| v.number == n && v.kind == k).count();
+    let lost: BTreeSet<String> = chosen.filter(|v| ties.ordered.contains(&v.number) && count(new, &v.number, v.kind) < count(c, &v.number, v.kind)).map(|v| v.number.clone()).collect();
+    if !lost.is_empty() {
+        return Err(ties.broken(lost));
+    }
+    // a vehicle the set wants plain carries no repaint any more
+    if let Some(left) = tried.extras.as_ref().filter(|_| parts.iter().any(|x| !x.reskin)) {
+        let plain: BTreeSet<String> = parts.iter().filter(|x| !x.reskin && !parts.iter().any(|y| y.reskin && normalize(&y.blueprint.path()) == normalize(&x.blueprint.path()))).map(|x| normalize(&x.blueprint.path())).collect();
+        let dirty = |v: &crate::scenario_consists::ScenarioVehicle| plain.contains(&normalize(&v.blueprint.path())) && left.vehicles.get(&(c.index, v.pos)).is_some_and(|d| d.reskin.as_ref().is_some_and(|r| !r.id.is_empty()));
+        // outside the chosen places repaints stay as they are
+        if place.ranges.iter().map(|r| r.0.len()).sum::<usize>() == c.vehicles.len() && new.vehicles.iter().any(dirty) {
+            return Err(Skip::Unexpected);
+        }
     }
     let engine = |x: &ScenarioConsist| x.vehicles.iter().any(|v| v.kind == VehicleKind::Engine);
     if old.has_driver && engine(old) && !engine(new) {
@@ -224,9 +348,11 @@ pub fn replace(pending: &PendingSwaps, xml: &str, file_start: Option<f32>, file:
     }
     let found: Vec<(&Place, &ScenarioConsist)> = places.iter().filter_map(|p| Some((p, file.iter().find(|c| c.index == p.consist)?))).collect();
     let mut outcomes: Vec<Outcome> = found.iter().map(|(p, c)| Outcome { consist: p.consist, before: sequence(pending, c, None), after: Vec::new(), skip: None }).collect();
-    let try_write = |p: &PendingSwaps| p.without_deleted_trains().dry_run(xml, file_start).map(|x| parse_scenario_consists(&x));
+    let try_write = |p: &PendingSwaps| p.without_deleted_trains().dry_run(xml, file_start);
+    let ties = Ties::read(xml);
+    let read = |text: String| Tried { consists: parse_scenario_consists(&text), extras: (!ties.repainted.is_empty()).then(|| parse_extras(&text)) };
     let before = match try_write(&base) {
-        Ok(x) => x,
+        Ok(x) => parse_scenario_consists(&x),
         // the marks made so far do not fit: nothing is added to them
         Err(why) => {
             outcomes.iter_mut().for_each(|o| o.skip = Some(Skip::Refused(why.clone())));
@@ -237,9 +363,9 @@ pub fn replace(pending: &PendingSwaps, xml: &str, file_start: Option<f32>, file:
     let accept = |o: &mut Outcome, p: &PendingSwaps, c: &ScenarioConsist| o.after = sequence(p, c, None);
     // all at once first: one try of the write instead of one per train
     let mut all = base.clone();
-    if found.iter().all(|(p, c)| mark(&mut all, c, p, parts).is_ok()) {
-        if let Ok(out) = try_write(&all) {
-            if found.iter().zip(&wanted).all(|((_, c), want)| verify(&out, &before, c, want).is_ok()) {
+    if found.iter().all(|(p, c)| mark(&mut all, c, p, parts, &ties).is_ok()) {
+        if let Ok(out) = try_write(&all).map(read) {
+            if found.iter().zip(&wanted).all(|((p, c), want)| verify(&out, &before, c, p, parts, want, &ties).is_ok()) {
                 for (o, (_, c)) in outcomes.iter_mut().zip(&found) {
                     accept(o, &all, c);
                 }
@@ -251,20 +377,20 @@ pub fn replace(pending: &PendingSwaps, xml: &str, file_start: Option<f32>, file:
     // each train by itself (they do not depend on each other), then those that fit together
     for ((o, (p, c)), want) in outcomes.iter_mut().zip(&found).zip(&wanted) {
         let mut trial = base.clone();
-        let result = mark(&mut trial, c, p, parts).and_then(|_| {
-            let out = try_write(&trial).map_err(Skip::Refused)?;
-            verify(&out, &before, c, want)
+        let result = mark(&mut trial, c, p, parts, &ties).and_then(|_| {
+            let out = read(try_write(&trial).map_err(Skip::Refused)?);
+            verify(&out, &before, c, p, parts, want, &ties)
         });
         o.skip = result.err();
     }
     let mut work = base;
     for (o, (p, c)) in outcomes.iter_mut().zip(&found).filter(|(o, _)| o.skip.is_none()) {
-        if let Err(why) = mark(&mut work, c, p, parts) {
+        if let Err(why) = mark(&mut work, c, p, parts, &ties) {
             o.skip = Some(why);
         }
     }
-    let failed = match try_write(&work) {
-        Ok(out) => found.iter().zip(&wanted).zip(&outcomes).filter(|(_, o)| o.skip.is_none()).find_map(|(((_, c), want), _)| verify(&out, &before, c, want).err()),
+    let failed = match try_write(&work).map(read) {
+        Ok(out) => found.iter().zip(&wanted).zip(&outcomes).filter(|(_, o)| o.skip.is_none()).find_map(|(((p, c), want), _)| verify(&out, &before, c, p, parts, want, &ties).err()),
         Err(why) => Some(Skip::Refused(why)),
     };
     if let Some(why) = failed {
@@ -516,9 +642,9 @@ mod tests {
     fn a_computer_train_keeps_a_clear_driven_locomotive() {
         let (xml, file) = scenario(&[train(1, Some(false), 0, &[("loco.xml", 0), ("a.xml", 0)])]);
         let (p, out) = replace(&PendingSwaps::default(), &xml, None, &file, &[place(1, &[1])], &[part("b.xml", false), part("loco2.xml", false)]);
-        // the only locomotive is one of the added vehicles: the write would leave the driven one unclear
-        assert_eq!(out[0].skip, Some(Skip::DrivenUnclear));
-        assert!(p.is_empty());
+        // the only locomotive is one of the added vehicles: it is the driven one
+        assert_eq!(out[0].skip, None);
+        assert_eq!(written(&p, &xml, 1).driven, Some(2));
     }
 
     #[test]
@@ -570,6 +696,162 @@ mod tests {
         let mut gone = PendingSwaps::default();
         gone.change(None, |m| m.delete_consist(1));
         assert_eq!(replace(&gone, &xml, None, &file, &one, &[part("c.xml", false)]).1[0].skip, Some(Skip::Locked));
+    }
+
+    /// Undoing nothing of the set: vehicles stand the same after the vehicle they were inserted behind is deleted.
+    #[test]
+    fn deleting_the_anchor_leaves_the_new_vehicles_as_they_stood() {
+        let (xml, file) = mixed();
+        let set = [part("c.xml", true), part("d.xml", true), part("e.xml", false)];
+        let (mut p, out) = replace(&PendingSwaps::default(), &xml, None, &file, &[place(1, &[4])], &set);
+        assert_eq!(out[0].skip, None);
+        let tail = |p: &PendingSwaps| written(p, &xml, 1).vehicles.iter().skip(3).map(|v| (v.blueprint.id.clone(), v.flipped)).collect::<Vec<_>>();
+        let want = tail(&p)[1..].to_vec();
+        p.delete(&[(1, 4, bp("b.xml"))]);
+        assert_eq!(tail(&p), want);
+        // the anchor comes back: the new vehicles still stand the same
+        p.unassign(&[(1, 4)]);
+        assert_eq!(written(&p, &xml, 1).vehicles.iter().skip(4).map(|v| (v.blueprint.id.clone(), v.flipped)).collect::<Vec<_>>(), want);
+    }
+
+    #[test]
+    fn a_deleted_anchor_passes_its_load_to_the_new_vehicles() {
+        let (xml, _) = mixed();
+        let mut p = PendingSwaps::default();
+        p.edit(1, 4, &bp("b.xml"), |e| {
+            e.loaded = Some(true);
+            e.add = vec![bp("c.xml")];
+        });
+        p.delete(&[(1, 4, bp("b.xml"))]);
+        let text = p.dry_run(&xml, None).unwrap();
+        assert!(text.rsplit("<IsPreLoaded d:type=\"cDeltaString\">").next().unwrap().starts_with("eTrue"));
+    }
+
+    fn index_of(xml: &str, consist: usize) -> String {
+        let (a, b) = crate::scenario_consists::consist_span(xml, consist).unwrap();
+        xml[a..b].split("<DriverEngineIndex d:type=\"sInt32\">").nth(1).unwrap().split('<').next().unwrap().to_string()
+    }
+
+    fn two_trains() -> (String, Vec<ScenarioConsist>) {
+        scenario(&[train(1, Some(true), 0, &[("loco.xml", 0), ("a.xml", 0)]), train(2, Some(false), 0, &[("loco.xml", 0), ("a.xml", 0)])])
+    }
+
+    #[test]
+    fn the_driven_index_stays_valid_when_the_only_locomotive_is_appended() {
+        let (xml, file) = two_trains();
+        let set = [part("b.xml", false), part("b.xml", false), part("loco2.xml", false)];
+        let (mut p, out) = replace(&PendingSwaps::default(), &xml, None, &file, &[place(1, &[1, 2])], &set);
+        assert_eq!(out[0].skip, None);
+        p.change(None, |m| m.push(crate::scenario_marks::TrainOp::Player { consist: 2 }));
+        let text = p.dry_run(&xml, None).unwrap();
+        assert_eq!(index_of(&text, 1), "0");
+        assert_eq!(parse_scenario_consists(&text)[0].driven, Some(3));
+    }
+
+    #[test]
+    fn the_new_player_train_can_take_a_set_too() {
+        let (xml, file) = two_trains();
+        let set = [part("b.xml", false), part("b.xml", false), part("loco2.xml", false)];
+        let mut before = PendingSwaps::default();
+        before.change(None, |m| m.push(crate::scenario_marks::TrainOp::Player { consist: 2 }));
+        let (p, out) = replace(&before, &xml, None, &file, &[place(1, &[1, 2]), place(2, &[1, 2])], &set);
+        assert_eq!((&out[0].skip, &out[1].skip), (&None, &None));
+        let text = p.dry_run(&xml, None).unwrap();
+        let after = parse_scenario_consists(&text);
+        assert_eq!((index_of(&text, 1), index_of(&text, 2)), ("0".into(), "0".into()));
+        assert_eq!((after[0].driven, after[1].driven, after[1].is_player), (Some(3), Some(3), true));
+    }
+
+    #[test]
+    fn an_index_of_a_second_locomotive_does_not_dangle() {
+        let (xml, file) = scenario(&[train(1, Some(false), 1, &[("loco.xml", 0), ("loco.xml", 0), ("a.xml", 0)])]);
+        let set = [part("b.xml", false), part("b.xml", false), part("loco2.xml", false)];
+        let (p, out) = replace(&PendingSwaps::default(), &xml, None, &file, &[place(1, &[1, 2])], &set);
+        assert_eq!(out[0].skip, None);
+        let text = p.dry_run(&xml, None).unwrap();
+        assert_eq!(index_of(&text, 1), "0");
+    }
+
+    fn reskinned(xml: &str, nth: usize) -> String {
+        let empty = "<ReskinBlueprintID/>";
+        let at = xml.match_indices(empty).nth(nth).unwrap().0;
+        let skin = "<ReskinBlueprintID><iBlueprintLibrary-cAbsoluteBlueprintID><BlueprintSetID><iBlueprintLibrary-cBlueprintSetID><Provider>P</Provider><Product>Q</Product></iBlueprintLibrary-cBlueprintSetID></BlueprintSetID><BlueprintID>skin.xml</BlueprintID></iBlueprintLibrary-cAbsoluteBlueprintID></ReskinBlueprintID>";
+        format!("{}{skin}{}", &xml[..at], &xml[at + empty.len()..])
+    }
+
+    #[test]
+    fn a_plain_vehicle_of_the_set_takes_the_repaint_off() {
+        let (xml, _) = mixed();
+        let xml = reskinned(&xml, 3);
+        let file = parse_scenario_consists(&xml);
+        let (p, out) = replace(&PendingSwaps::default(), &xml, None, &file, &[place(1, &[4])], &[part("b.xml", false)]);
+        assert_eq!(out[0].skip, None);
+        assert!(p.get(1, 4).is_some());
+        assert!(!p.dry_run(&xml, None).unwrap().contains("skin.xml"));
+    }
+
+    /// `trains` with a pick-up order of train `at` for the numbers `numbers`.
+    fn ordered(trains: &[String], at: usize, numbers: &[u32]) -> (String, Vec<ScenarioConsist>) {
+        let list: String = numbers.iter().map(|n| format!("<e d:type=\"cDeltaString\">{n}</e>")).collect();
+        let order = format!("<cDriverInstructionTarget><DisplayName>Yard</DisplayName><Operation>AddToBack</Operation><DueTime>600</DueTime><RailVehicleNumber>{list}</RailVehicleNumber></cDriverInstructionTarget></cDriver>");
+        let mut trains = trains.to_vec();
+        trains[at] = trains[at].replace("</cDriver>", &order);
+        scenario(&trains)
+    }
+
+    fn numbered_kinds(p: &PendingSwaps, xml: &str, consist: usize) -> Vec<(String, String)> {
+        written(p, xml, consist).vehicles.iter().map(|v| (v.number.clone(), v.blueprint.id.clone())).collect()
+    }
+
+    #[test]
+    fn a_number_an_order_names_stays_on_a_vehicle_of_its_kind() {
+        // the order of train 2 names the locomotive (102) of train 1
+        let (xml, file) = ordered(&[train(1, Some(false), 0, &[("a.xml", 0), ("a.xml", 0), ("loco.xml", 0)]), train(2, Some(true), 0, &[("loco.xml", 0)])], 1, &[102]);
+        let (p, out) = replace(&PendingSwaps::default(), &xml, None, &file, &[place(1, &[1, 2, 3])], &[part("loco2.xml", false)]);
+        assert_eq!(out[0].skip, None);
+        assert_eq!(numbered_kinds(&p, &xml, 1), [("102".into(), "loco2.xml".into())]);
+        // the locomotive further back in the set than it stood
+        let (p, out) = replace(&PendingSwaps::default(), &xml, None, &file, &[place(1, &[1, 2, 3])], &[part("b.xml", false), part("loco2.xml", false), part("c.xml", false), part("d.xml", false)]);
+        assert_eq!(out[0].skip, None);
+        let got = numbered_kinds(&p, &xml, 1);
+        assert_eq!(got.iter().map(|x| x.1.as_str()).collect::<Vec<_>>(), ["b.xml", "loco2.xml", "c.xml", "d.xml"]);
+        assert_eq!(got[1].0, "102");
+    }
+
+    #[test]
+    fn a_set_that_cannot_keep_an_ordered_number_leaves_the_train() {
+        let loco_wagon = [train(1, Some(true), 0, &[("loco.xml", 0), ("a.xml", 0)])];
+        // the locomotive 100 cannot come behind a wagon that is inserted before it
+        let (xml, file) = ordered(&loco_wagon, 0, &[100]);
+        let (p, out) = replace(&PendingSwaps::default(), &xml, None, &file, &[place(1, &[1, 2])], &[part("b.xml", false), part("loco2.xml", false)]);
+        assert!(matches!(&out[0].skip, Some(Skip::Orders(o)) if o.numbers == ["100"] && o.orders.len() == 1 && o.orders[0].place == "Yard"), "{:?}", out[0].skip);
+        assert!(p.is_empty() && out[0].after.is_empty());
+        // a wagon that would go without another in its place
+        let (xml, file) = ordered(&loco_wagon, 0, &[101]);
+        let (_, out) = replace(&PendingSwaps::default(), &xml, None, &file, &[place(1, &[1, 2])], &[part("loco2.xml", false)]);
+        assert!(matches!(&out[0].skip, Some(Skip::Orders(o)) if o.numbers == ["101"]), "{:?}", out[0].skip);
+        // a wagon that would become a locomotive
+        let (_, out) = replace(&PendingSwaps::default(), &xml, None, &file, &[place(1, &[2])], &[part("loco2.xml", false)]);
+        assert!(matches!(&out[0].skip, Some(Skip::Orders(_))), "{:?}", out[0].skip);
+        // other vehicles of the train are free
+        let (_, out) = replace(&PendingSwaps::default(), &xml, None, &file, &[place(1, &[1])], &[part("loco2.xml", false)]);
+        assert_eq!(out[0].skip, None);
+    }
+
+    #[test]
+    fn renewed_numbers_take_the_orders_with_them() {
+        let (xml, file) = ordered(&[train(1, Some(false), 0, &[("a.xml", 0), ("a.xml", 0), ("loco.xml", 0)]), train(2, Some(true), 0, &[("loco.xml", 0)])], 1, &[102]);
+        let (p, out) = replace(&PendingSwaps::default(), &xml, None, &file, &[place(1, &[1, 2, 3])], &[part("b.xml", false), part("loco2.xml", false)]);
+        assert_eq!(out[0].skip, None);
+        let jobs: Vec<_> = p.jobs().into_iter().map(|(t, b)| {
+            let kind = if b.id.starts_with("loco") { VehicleKind::Engine } else { VehicleKind::Wagon };
+            (t, crate::vehicle_swap::NewVehicle { blueprint: b, name: None, mass: None, info: Some(crate::swap_fixup::BlueprintInfo { kind: Some(kind), ..Default::default() }) })
+        }).collect();
+        let swapped = crate::vehicle_swap::swap_text(&xml, &jobs, true, true).unwrap();
+        let text = crate::scenario_marks::apply_scenario_xml(&swapped.xml, p.scenario(), &p.edit_list(), &p.deletions()).unwrap();
+        let after = parse_scenario_consists(&text);
+        let loco = after[0].vehicles.iter().find(|v| v.blueprint.id == "loco2.xml").unwrap();
+        assert_eq!(parse_extras(&text).orders[0].numbers, [loco.number.clone()]);
     }
 
     #[test]

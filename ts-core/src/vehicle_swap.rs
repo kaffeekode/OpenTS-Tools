@@ -261,12 +261,12 @@ impl NewVehicle {
     }
 
     /// The blueprint written as the vehicle's own: the reskinned vehicle for a reskin, else the blueprint itself.
-    fn base(&self) -> &BlueprintRef {
+    pub(crate) fn base(&self) -> &BlueprintRef {
         self.info.as_ref().and_then(|i| i.reskin_of.as_ref()).unwrap_or(&self.blueprint)
     }
 
     /// The reskin id to write, if the new blueprint is a reskin.
-    fn reskin(&self) -> Option<&BlueprintRef> {
+    pub(crate) fn reskin(&self) -> Option<&BlueprintRef> {
         self.info.as_ref().and_then(|i| i.reskin_of.as_ref()).map(|_| &self.blueprint)
     }
 }
@@ -317,7 +317,7 @@ pub(crate) fn number_counts(xml: &str) -> HashMap<String, usize> {
 }
 
 /// Ranges of the texts of the `<e>` entries inside every `<list>...</list>` of `xml[from..to]` (absolute positions).
-fn list_entries(xml: &str, from: usize, to: usize, list: &str) -> Vec<(usize, usize)> {
+pub(crate) fn list_entries(xml: &str, from: usize, to: usize, list: &str) -> Vec<(usize, usize)> {
     let (open, close) = (format!("<{list}>"), format!("</{list}>"));
     let mut out = Vec::new();
     let mut at = from;
@@ -425,6 +425,7 @@ pub fn insert_vehicle(xml: &str, consist: usize, after: usize, new: &NewVehicle,
     let sep_start = xml[..es].rfind('>').map(|p| p + 1).unwrap_or(es);
     let mut out = format!("{}{}{}{}", &xml[..end], &xml[sep_start..es], &xml[es..end], &xml[end..]);
     let pos = after + 1;
+    let engines_before = engine_positions(xml, consist).len();
     out = scc::swap_single(&out, consist, pos, new.base(), new.name.as_deref(), new.mass).or_else(|| scc::swap_single(&out, consist, pos, new.base(), None, None))?;
     let (a, b) = scc::entity_span(&out, consist, pos)?;
     let mut ids = crate::swap_fixup::used_ids(&out);
@@ -442,7 +443,8 @@ pub fn insert_vehicle(xml: &str, consist: usize, after: usize, new: &NewVehicle,
             if let Ok(driven) = out[ca + s..ca + e].trim().parse::<usize>() {
                 // locomotives in front of the inserted one
                 let ahead = (1..pos).filter_map(|p| scc::entity_span(&out, consist, p)).filter(|(a, b)| VehicleKind::of_entity(&out[*a..*b]) == VehicleKind::Engine).count();
-                if ahead <= driven {
+                // only an index that names a locomotive moves along with it
+                if driven < engines_before && ahead <= driven {
                     out.replace_range(ca + s..ca + e, &(driven + 1).to_string());
                 }
             }
@@ -466,7 +468,7 @@ pub fn random_source() -> impl FnMut() -> u32 {
 }
 
 /// The positions (from 1) of the locomotives of consist `consist`.
-fn engine_positions(xml: &str, consist: usize) -> Vec<usize> {
+pub(crate) fn engine_positions(xml: &str, consist: usize) -> Vec<usize> {
     (1..).map_while(|p| Some((p, scc::entity_span(xml, consist, p)?))).filter(|(_, (a, b))| VehicleKind::of_entity(&xml[*a..*b]) == VehicleKind::Engine).map(|(p, _)| p).collect()
 }
 
@@ -537,7 +539,8 @@ pub fn swap_vehicles_numbered(xml: &str, targets: &[Target], new: &NewVehicle, k
         // the driven vehicle is no locomotive any more: the one that moves up takes over
         let want = engines.iter().filter(|p| **p < pos).count().min(engines.len().saturating_sub(1));
         if let Some((s, e, old)) = driven_index(&out, consist) {
-            if !engines.is_empty() && old != want {
+            // without any locomotive left (one may still be inserted) the index starts over
+            if old != want {
                 out.replace_range(s..e, &want.to_string());
             }
         }
@@ -758,7 +761,10 @@ fn plan_swap(route_dir: &Path, folder: &str, serz: &Path, work: &Path, keep_flip
     }
     let mut writes = vec![(bin_file, bytes)];
     if let Some(p) = &props {
-        let (x, c) = crate::swap_fixup::update_props(p, &sets, &player);
+        let (x, mut c) = crate::swap_fixup::update_props(p, &sets, &player);
+        let vehicles: Vec<&NewVehicle> = jobs.iter().map(|j| &j.1).collect();
+        let (x, players) = crate::swap_fixup::follow_player(p, &x, &xml, &out, &vehicles);
+        c.player = players;
         if c != PropsChange::default() {
             writes.push((props_file, x.into_bytes()));
             report.props = c;

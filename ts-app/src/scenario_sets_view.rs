@@ -16,7 +16,8 @@ use std::time::{Instant, SystemTime};
 use ts_core::assets::normalize;
 use ts_core::installed_sets::InstalledSet;
 use ts_core::scenario_consists::{ScenarioConsist, VehicleKind};
-use ts_core::set_replace::{self as sr, Found, Matcher, Outcome, Part, Place, Shown, Skip};
+use ts_core::scenario_details::OrderKind;
+use ts_core::set_replace::{self as sr, AffectedOrders, Found, Matcher, Outcome, Part, Place, Shown, Skip};
 use ts_core::swap_plan::PendingSwaps;
 use ts_core::train_sets::{self as sets, TrainSet, TrainSetList};
 use ts_core::vehicle_cache::VehicleCache;
@@ -273,7 +274,7 @@ fn places(pending: &PendingSwaps, w: &Win, file: &[ScenarioConsist]) -> Vec<Plac
     }
 }
 
-fn skip_text(folder: &str, why: &Skip, marks: &PendingSwaps) -> String {
+fn skip_text(folder: &str, why: &Skip, marks: &PendingSwaps, file: &[ScenarioConsist]) -> String {
     match why {
         Skip::Locked => tr("Wird schon ersetzt oder gelöscht."),
         Skip::Reordered => tr("Die Reihenfolge ist geändert. Erst speichern."),
@@ -285,7 +286,25 @@ fn skip_text(folder: &str, why: &Skip, marks: &PendingSwaps) -> String {
         Skip::DrivenUnclear => tr("Danach wäre nicht klar, welche Lok gefahren wird."),
         Skip::Refused(r) => crate::scenario_vehicle_swap::refusal_text(folder, r, marks.scenario()),
         Skip::Unexpected => tr("Das Ergebnis passt nicht zum Verband."),
+        Skip::Orders(lost) => orders_text(lost, file),
     }
+}
+
+/// The vehicle numbers orders would lose, and each order naming them with its place and train.
+fn orders_text(lost: &AffectedOrders, file: &[ScenarioConsist]) -> String {
+    let mut text = tf("Fahraufträge nennen Fahrzeuge, die wegfielen oder ihre Art verlören: Nr. {}", &[&lost.numbers.join(", ")]);
+    for o in &lost.orders {
+        let kind = match &o.kind {
+            OrderKind::PickUp { front: false } => tr("Aufnehmen (hinten)"),
+            OrderKind::PickUp { front: true } => tr("Aufnehmen (vorn)"),
+            OrderKind::DropOff => tr("Absetzen"),
+            OrderKind::Other(t) => t.clone(),
+        };
+        let train = file.iter().find(|c| c.index == o.consist).map(consist_label).unwrap_or_default();
+        let line = [kind, o.place.clone(), train].into_iter().filter(|x| !x.is_empty()).collect::<Vec<_>>().join(" · ");
+        text.push_str(&format!("\n{line}: {}", o.numbers.join(", ")));
+    }
+    text
 }
 
 impl App {
@@ -681,7 +700,7 @@ impl App {
                             ui.add(egui::Label::new(RichText::new(tf("Vorher: {}", &[&self.set_names(&cache, &o.before)])).color(MUTED).size(12.0)).wrap());
                             match &o.skip {
                                 Some(why) => {
-                                    ui.add(egui::Label::new(RichText::new(tf("Wird ausgelassen: {}", &[&skip_text(folder, why, &p.marks)])).color(BAD).size(12.0)).wrap());
+                                    ui.add(egui::Label::new(RichText::new(tf("Wird ausgelassen: {}", &[&skip_text(folder, why, &p.marks, &file)])).color(BAD).size(12.0)).wrap());
                                 }
                                 None => {
                                     ui.add(egui::Label::new(RichText::new(tf("Nachher: {}", &[&self.set_names(&cache, &o.after)])).size(12.0)).wrap());

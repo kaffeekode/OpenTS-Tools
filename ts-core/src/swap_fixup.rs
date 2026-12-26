@@ -499,6 +499,86 @@ fn update_front_end(props: &str, c: &PlayerChange) -> Option<String> {
     None
 }
 
+/// The entries of `FrontEndDriverList`: service key, byte range in `props`, the loco they name.
+fn front_end_entries(props: &str) -> Vec<(String, usize, usize, BlueprintRef)> {
+    let mut out = Vec::new();
+    let Some((_, _, Some((li, lj)))) = element_range(props, "FrontEndDriverList", 0) else { return out };
+    let list = &props[li..lj];
+    let mut at = 0;
+    while let Some((s, e, Some(_))) = element_range(list, "sDriverFrontEndDetails", at) {
+        at = e;
+        let entry = &list[s..e];
+        let key = body(entry, "ServiceName").and_then(|b| text_of(b, "Key")).filter(|k| !k.is_empty());
+        let loco = body(entry, "LocoBP").and_then(abs_blueprint);
+        if let (Some(key), Some(loco)) = (key, loco) {
+            out.push((key, li + s, li + e, loco));
+        }
+    }
+    out
+}
+
+/// A train as far as the scenario menu is concerned: its vehicles (blueprint, reskin), and the driven one.
+struct MenuTrain {
+    index: usize,
+    vehicles: Vec<(BlueprintRef, Option<BlueprintRef>)>,
+    /// The driven locomotive (else the first one): its place in `vehicles` and its own name.
+    driven: Option<(usize, String)>,
+}
+
+/// The one train of `xml` with service key `key`.
+fn menu_train(xml: &str, key: &str) -> Option<MenuTrain> {
+    let list = crate::scenario_consists::parse_scenario_consists(xml);
+    let mut found = list.iter().filter(|c| crate::scenario_consists::service_key(xml, c.index).as_deref() == Some(key));
+    let c = found.next().filter(|_| found.next().is_none())?;
+    let extras = crate::scenario_details::parse_extras(xml);
+    let details = |pos: usize| extras.vehicles.get(&(c.index, pos));
+    let vehicles = c.vehicles.iter().map(|v| (v.blueprint.clone(), details(v.pos).and_then(|d| d.reskin.clone()).filter(|r| !r.id.is_empty()))).collect();
+    let driven = c.driven.or_else(|| c.vehicles.iter().find(|v| v.kind == VehicleKind::Engine).map(|v| v.pos));
+    let driven = driven.and_then(|p| Some((c.vehicles.iter().position(|v| v.pos == p)?, details(p).map(|d| d.name.clone()).unwrap_or_default())));
+    Some(MenuTrain { index: c.index, vehicles, driven })
+}
+
+/// Brings the scenario menu (`FrontEndDriverList`) in line with the trains as written, going by the locomotive that is
+/// driven before and after: swaps, inserted and deleted vehicles together decide that, not any single swap. `original`
+/// is the `ScenarioProperties.xml` text before, `current` the one with the changes of the single swaps (see
+/// [`update_props`]); `before` and `after` are the texts of `Scenario.bin`, `new` the vehicles that came in (for their
+/// names). Returns the text and the number of entries that differ from `original`.
+pub(crate) fn follow_player(original: &str, current: &str, before: &str, after: &str, new: &[&crate::vehicle_swap::NewVehicle]) -> (String, usize) {
+    let mut out = current.to_string();
+    for (key, s, e, loco) in front_end_entries(original) {
+        let (Some(a), Some(b)) = (menu_train(before, &key), menu_train(after, &key)) else { continue };
+        let same = |x: &(BlueprintRef, Option<BlueprintRef>), y: &(BlueprintRef, Option<BlueprintRef>)| same_bp(&x.0, &y.0) && x.1.as_ref().map(|r| crate::assets::normalize(&r.path())) == y.1.as_ref().map(|r| crate::assets::normalize(&r.path()));
+        if a.index == b.index && a.vehicles.len() == b.vehicles.len() && a.vehicles.iter().zip(&b.vehicles).all(|(x, y)| same(x, y)) {
+            continue;
+        }
+        let Some((at, name)) = &b.driven else { continue };
+        let now = &b.vehicles[*at];
+        let was = a.driven.as_ref().map(|d| &a.vehicles[d.0]);
+        let holds = |t: &MenuTrain| t.vehicles.iter().any(|v| same_bp(&v.0, &loco));
+        let named_driven = was.is_some_and(|w| same_bp(&w.0, &loco));
+        let follows = (named_driven && !was.is_some_and(|w| same(w, now))) || (!named_driven && !holds(&b) && holds(&a));
+        if !follows && !holds(&b) {
+            // the entry named no vehicle of the train before: left to the single swaps
+            continue;
+        }
+        let Some(entry) = front_end_entries(&out).into_iter().find(|x| x.0 == key) else { continue };
+        out.replace_range(entry.1..entry.2, &original[s..e]);
+        if follows {
+            let read = new.iter().find(|n| same_bp(n.base(), &now.0) && n.reskin().map(|r| crate::assets::normalize(&r.path())) == now.1.as_ref().map(|r| crate::assets::normalize(&r.path())));
+            let display = read.and_then(|n| n.info.as_ref()).map(|i| i.display.clone()).filter(|d| !d.is_empty());
+            // a locomotive that was there already, or one without names: what the vehicle itself is called
+            let display = display.unwrap_or_else(|| crate::LANGUAGES.iter().filter(|_| !name.is_empty()).map(|l| (l.to_string(), name.clone())).collect());
+            let change = PlayerChange { key: key.clone(), old: loco.clone(), new: now.0.clone(), display };
+            if let Some(x) = update_front_end(&out, &change) {
+                out = x;
+            }
+        }
+    }
+    let old: Vec<&str> = front_end_entries(original).iter().map(|x| &original[x.1..x.2]).collect();
+    let n = front_end_entries(&out).iter().zip(&old).filter(|(x, o)| &out[x.1..x.2] != **o).count();
+    (out, n)
+}
+
 /// What [`update_props`] changed.
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
 pub struct PropsChange {

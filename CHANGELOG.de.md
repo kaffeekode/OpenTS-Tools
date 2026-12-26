@@ -11,6 +11,9 @@
 - Ein leeres Archiv in einem anderen Format wurde als nicht lesbar gemeldet
 - Lange Meldungen nach dem Speichern wurden rechts abgeschnitten
 - Vor dem Speichern stimmte „gedreht“ bei neuen und ersetzten Fahrzeugen nicht immer
+- Nach Tauschen oder Einfügen konnte als gefahrene Lok eine gespeichert werden, die es im Zug nicht gab
+- Wurde das Fahrzeug gelöscht, hinter dem neue eingefügt werden, standen die neuen danach verdreht
+- Das Szenariomenü nannte nach Änderungen am Spielerzug manchmal das falsche Fahrzeug als Lok
 
 ## 2026.12.26
 

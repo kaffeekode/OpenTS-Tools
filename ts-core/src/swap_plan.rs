@@ -84,8 +84,17 @@ impl Edit {
     }
 
     /// Only what is to be inserted behind the vehicle (all that is left of the marks of a deleted one).
+    ///
+    /// `flip_new` and `load_new` are read against the vehicle they go behind, so its own flip and load move into them.
     fn inserts(&self) -> Edit {
-        Edit { old: self.old.clone(), add: self.add.clone(), drive_new: self.drive_new, flip_new: self.flip_new.clone(), load_new: self.load_new.clone(), ..Edit::default() }
+        let flip_new = (0..self.add.len()).filter(|j| self.flip != self.flip_new.contains(j)).collect();
+        let mut load_new = self.load_new.clone();
+        if let Some(on) = self.loaded {
+            for j in 0..self.add.len() {
+                load_new.entry(j).or_insert(on);
+            }
+        }
+        Edit { old: self.old.clone(), add: self.add.clone(), drive_new: self.drive_new, flip_new, load_new, ..Edit::default() }
     }
 
     fn is_nothing(&self) -> bool {
@@ -139,6 +148,16 @@ impl PendingSwaps {
     /// Several assignments as one undo step. A target whose old blueprint is the new one itself loses its assignment
     /// instead. Returns the number of vehicles that changed.
     pub fn assign_batch(&mut self, items: &[(Vec<Target>, BlueprintRef, Origin)]) -> usize {
+        self.assign_all(items, false)
+    }
+
+    /// [`PendingSwaps::assign`] that also holds for the blueprint the vehicle already has: writing it takes the
+    /// vehicle's repaint off.
+    pub fn assign_plain(&mut self, target: &Target, new: &BlueprintRef) -> usize {
+        self.assign_all(&[(vec![target.clone()], new.clone(), Origin::Manual)], true)
+    }
+
+    fn assign_all(&mut self, items: &[(Vec<Target>, BlueprintRef, Origin)], keep_same: bool) -> usize {
         let mut step = Step::default();
         let mut touched: BTreeSet<Key> = BTreeSet::new();
         for (targets, new, origin) in items {
@@ -148,7 +167,7 @@ impl PendingSwaps {
                     continue;
                 }
                 let key = (t.consist, t.pos);
-                let next = (normalize(&t.old.path()) != n).then(|| Assign { target: t.clone(), new: new.clone(), origin: *origin });
+                let next = (keep_same || normalize(&t.old.path()) != n).then(|| Assign { target: t.clone(), new: new.clone(), origin: *origin });
                 let before = self.by_vehicle.get(&key).cloned();
                 // a replacement keeps a vehicle that was marked for deletion
                 if let Some(bp) = self.deletes.remove(&key) {
@@ -338,6 +357,8 @@ impl PendingSwaps {
         let mut next = before.clone().unwrap_or_else(|| Edit { old: blueprint.clone(), ..Edit::default() });
         f(&mut next);
         if self.is_deleted(consist, pos) {
+            // the vehicle itself cannot be changed any more (a stored edit of it has neither)
+            (next.flip, next.loaded) = (false, None);
             next = next.inserts();
         }
         let next = (!next.is_nothing()).then_some(next);
@@ -647,10 +668,11 @@ mod tests {
         });
         assert_eq!(p.delete(&[(1, 1, x.clone())]), 1);
         let kept = p.edit_of(1, 1).expect("the insert stays");
-        assert_eq!((kept.add.len(), kept.flip), (1, false));
+        // turned like the vehicle it was to go behind, which now goes itself
+        assert_eq!((kept.add.len(), kept.flip, kept.flip_new.contains(&0)), (1, false, true));
         // the inserted vehicle can still be changed, the deleted one itself cannot
         assert_eq!(p.edit(1, 1, &x, |e| {
-            e.flip_new.insert(0);
+            e.flip_new.remove(&0);
         }), 1);
         assert_eq!(p.edit(1, 1, &x, |e| e.flip = true), 0);
         // taking the deletion back keeps the insert
@@ -659,7 +681,7 @@ mod tests {
         assert_eq!(p.edit_of(1, 1).map(|e| e.add.len()), Some(1));
         // undo step by step: deleted again, not turned, then the state before the deletion
         assert!(p.undo_last() && p.is_deleted(1, 1));
-        assert!(p.undo_last() && p.edit_of(1, 1).is_some_and(|e| e.flip_new.is_empty()));
+        assert!(p.undo_last() && p.edit_of(1, 1).is_some_and(|e| e.flip_new.contains(&0)));
         assert!(p.undo_last() && !p.is_deleted(1, 1));
         assert_eq!(p.edit_of(1, 1).map(|e| e.flip), Some(true));
     }
