@@ -12,7 +12,7 @@ use super::*;
 use crate::i18n::{tf, tr};
 use crate::scenario_editor_consists::{blueprint_stem, consist_title, Train};
 use crate::scenario_editor_view::{Dialog, Section};
-use crate::scenario_list_view::{msg_bar_with, Page, ScenUi};
+use crate::scenario_list_view::{msg_bar_height, msg_bar_with, Page, ScenUi};
 use crate::scenario_pending::{save_controls, Leave, PendingUi};
 use crate::theme::{self, *};
 use crate::vehicle_tiles::{group_runs, should_group, tiles_per_row, Tile, TileSub};
@@ -334,14 +334,15 @@ fn may_drive(cache: &vc::VehicleCache, bp: &BlueprintRef) -> bool {
     !matches!(class, VehicleClass::FreightWagon | VehicleClass::PassengerCoach | VehicleClass::Tender)
 }
 
-/// The marks of a vehicle that keep it in its place, in a few words.
-fn edit_note(e: &ts_core::swap_plan::Edit) -> String {
+/// The marks of a vehicle that keep it in its place, in a few words. `file` = turned as it stands in the file now:
+/// the note says how it will stand, not what is done to it.
+fn edit_note(e: &ts_core::swap_plan::Edit, file: bool) -> String {
     let mut out = Vec::new();
     if e.drive {
         out.push(tr("gefahrene Lok"));
     }
     if e.flip {
-        out.push(tr("gedreht"));
+        out.push(if e.flipped_after(file) { tr("gedreht") } else { tr("nicht mehr gedreht") });
     }
     if let Some(n) = &e.number {
         out.push(tf("Nr. {}", &[n]));
@@ -462,9 +463,12 @@ impl App {
             self.ws_header(&mut h, &mut st, &sc)
         };
         let mut bottom = full.bottom();
-        let msg_rect = st.ed.msg.is_some().then(|| {
-            let r = Rect::from_min_max(pos2(full.left(), bottom - FOOTER), pos2(full.right(), bottom));
-            bottom -= FOOTER + GAP;
+        // taller when the text needs more than one line
+        let msg_rect = st.ed.msg.as_ref().map(|(t, _)| {
+            let (action, _) = self.msg_action(&st);
+            let height = msg_bar_height(ui, t, full.width(), action.as_deref()).max(FOOTER);
+            let r = Rect::from_min_max(pos2(full.left(), bottom - height), pos2(full.right(), bottom));
+            bottom -= height + GAP;
             r
         });
         let body = Rect::from_min_max(pos2(full.left(), header.bottom() + GAP), pos2(full.right(), bottom));
@@ -490,11 +494,8 @@ impl App {
         }
         if let Some(r) = msg_rect {
             let mut f = ui.new_child(UiBuilder::new().max_rect(r).layout(Layout::top_down(Align::Min)));
-            let retry = st.ed.msg.as_ref().is_some_and(|(t, _)| st.ed.ws.pend.can_retry(t)) && !st.ed.ws.pend.is_saving();
-            // not while marks exist: they are positions in the file as it is now
-            // (after a half written save the marks refer to exactly the files it restores)
-            let undoable = st.ed.undo.is_some() && (st.ed.ws.pend.swaps().is_empty() || st.ed.ws.pend.broken);
-            let action = if undoable { Some(tr("Rückgängig")) } else { retry.then(|| tr("Erneut versuchen")) };
+            let (action, retry) = self.msg_action(&st);
+            let undoable = self.msg_undoable(&st);
             let clicked = msg_bar_with(&mut f, &mut st.ed.msg, action.as_deref());
             // undo belongs to the save: another action's message ends it, closing the message does not (the head keeps it)
             if !st.ed.ws.pend.broken && st.ed.undo.as_ref().is_some_and(|(_, m)| st.ed.msg.as_ref().is_some_and(|(t, _)| t != m)) {
@@ -572,6 +573,7 @@ impl App {
                             e.add.remove(j);
                             e.drive_new = e.drive_new.filter(|d| *d != j).map(|d| d - usize::from(d > j));
                             e.flip_new = e.flip_new.iter().filter(|d| **d != j).map(|d| d - usize::from(*d > j)).collect();
+                            e.load_new = e.load_new.iter().filter(|d| *d.0 != j).map(|(d, on)| (d - usize::from(*d > j), *on)).collect();
                         }
                     });
                     });
@@ -599,6 +601,19 @@ impl App {
             st.ed.ws.pend.request(Leave::Back);
         }
         self.scen = st;
+    }
+
+    /// Whether the message bar offers "Rückgängig": not while marks exist, they are positions in the file as it is
+    /// now (after a half written save the marks refer to exactly the files it restores).
+    fn msg_undoable(&self, st: &ScenUi) -> bool {
+        st.ed.undo.is_some() && (st.ed.ws.pend.swaps().is_empty() || st.ed.ws.pend.broken)
+    }
+
+    /// The button of the message bar, and whether the shown message can be retried.
+    fn msg_action(&self, st: &ScenUi) -> (Option<String>, bool) {
+        let retry = st.ed.msg.as_ref().is_some_and(|(t, _)| st.ed.ws.pend.can_retry(t)) && !st.ed.ws.pend.is_saving();
+        let action = if self.msg_undoable(st) { Some(tr("Rückgängig")) } else { retry.then(|| tr("Erneut versuchen")) };
+        (action, retry)
     }
 
     /// The keys of the workspace: Strg+S saves (also while typing), Strg+Z takes the last mark back (or, without marks,
@@ -1465,7 +1480,7 @@ impl App {
                 if turned > 0 {
                     tooltip.push(if vs_.len() == 1 { tr("Gedreht") } else { tf("{} von {} gedreht", &[&turned, &vs_.len()]) });
                 }
-                let note = pending.edit_of(c.index, v.pos).map(edit_note);
+                let note = pending.edit_of(c.index, v.pos).map(|e| edit_note(e, v.flipped));
                 if let Some(n) = &note {
                     tooltip.push(tf("Vorgemerkt: {}", &[n]));
                 }
@@ -1508,9 +1523,16 @@ impl App {
             shown.push(t);
             owner.push(k);
             added.push(None);
-            let at = c.vehicles[runs[k].end - 1].pos;
+            let last = &c.vehicles[runs[k].end - 1];
+            let at = last.pos;
             for (j, bp) in pending.edit_of(c.index, at).into_iter().flat_map(|e| e.add.iter().enumerate()) {
                 let name = self.vehicle_name(&cache, bp);
+                // the direction as it will be after saving
+                let turned = pending.edit_of(c.index, at).is_some_and(|e| e.new_flipped(last.flipped, j));
+                let mut tooltip = vec![full_path(bp), tf("Neu hinter Nr. {}", &[&at])];
+                if turned {
+                    tooltip.push(tr("Gedreht"));
+                }
                 shown.push(Tile {
                     span: vec![at],
                     top: tr("neu"),
@@ -1522,11 +1544,11 @@ impl App {
                     missing: false,
                     selected: st.ed.ws.new_sel == Some((c.index, at, j)),
                     also: false,
-                    turned: pending.edit_of(c.index, at).is_some_and(|e| e.flip_new.contains(&j)).then_some(true),
+                    turned: turned.then_some(true),
                     player: (drive_new == Some((at, j))).then_some(true),
                     bp: bp.clone(),
                     pic: None,
-                    tooltip: vec![full_path(bp), tf("Neu hinter Nr. {}", &[&at])],
+                    tooltip,
                 });
                 owner.push(k);
                 added.push(Some(j));
@@ -1780,6 +1802,12 @@ impl App {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn the_note_says_how_a_vehicle_will_stand() {
+        let e = ts_core::swap_plan::Edit { flip: true, ..Default::default() };
+        assert_eq!((edit_note(&e, false), edit_note(&e, true)), (tr("gedreht"), tr("nicht mehr gedreht")));
+    }
     use crate::vehicle_tiles::TILE_MIN;
 
     fn bp(id: &str) -> BlueprintRef {

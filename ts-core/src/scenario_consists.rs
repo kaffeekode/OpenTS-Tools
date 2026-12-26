@@ -1489,6 +1489,10 @@ pub fn apply_marks_with(xml: &str, edits: &[(usize, usize, crate::swap_plan::Edi
             if edit.flip_new.contains(&j) {
                 out = flip_vehicle(&out, c, p + 1).ok_or(refused)?;
             }
+            // nothing to change (already so, or no cargo) is no error
+            if let Some(x) = edit.load_new.get(&j).and_then(|&on| set_vehicle_loaded(&out, c, p + 1, on)) {
+                out = x;
+            }
             if edit.drive_new == Some(j) {
                 match set_driven_engine(&out, c, p + 1) {
                     Ok(x) => out = x,

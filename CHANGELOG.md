@@ -1,16 +1,16 @@
 # What's new
 
-## 2026.12.26.2
+## 2026.12.27
+
+### New
+- Train sets under Rolling stock: save your own vehicle sequences with a name and assign routes; all installed consists are listed there by themselves, editing one makes your own copy
+- Put a train set into a scenario: replace selected vehicles, a whole train or several trains, with a before/after preview; sets standing in a train get a violet frame
+- The first choice of providers now lets you pick single packages of a provider
 
 ### Fixed
 - An empty archive of another format was reported as unreadable
-- "Missing assets": the replacement field is only shown when something is missing
-- Replacing assets in routes: objects with umlauts or & in their name were not found
-- "Missing assets": replace and remove now show a preview, the result and every tile that was not changed, with the reason. Where it cannot work (only in .ap, network files, RouteProperties) the row says so; track types lead to "Swap track type"
-- Replacing found nothing when the RailWorks folder was entered with /
-- The route is checked again after replacing; a tile changed out of an .ap no longer counts as missing
-- One unreadable file no longer aborts the route check; it is named instead
-- When a file could not be written, "restoring failed" was reported although nothing had changed
+- Long messages after saving were cut off on the right
+- Before saving, “turned” was not always right for new and replaced vehicles
 
 ## 2026.12.26
 
@@ -27,11 +27,6 @@
 - Saving in the consist builder could delete saved consists: without loading first, or after "Save as Named Consist"
 - Saved consists now load by themselves when the section is opened
 - After changing the scenario start or a train's start, AI trains ran at the wrong times. They now keep their clock times unless you shift them along; a change that does not fit is refused. If you have saved a scenario like this before, please check it
-
-### New
-- Train sets under Rolling stock: save your own vehicle sequences with a name and assign routes; all installed consists are listed there by themselves, editing one makes your own copy
-- Put a train set into a scenario: replace selected vehicles, a whole train or several trains, with a before/after preview; sets standing in a train get a violet frame
-- The first choice of providers now lets you pick single packages of a provider
 
 ## 2026.12.25
 

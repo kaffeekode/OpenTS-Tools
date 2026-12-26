@@ -68,12 +68,24 @@ pub struct Edit {
     pub drive_new: Option<usize>,
     /// Which of `add` are turned round.
     pub flip_new: BTreeSet<usize>,
+    /// Which of `add` are to be loaded or empty; the others are loaded like the vehicle they go behind.
+    pub load_new: BTreeMap<usize, bool>,
 }
 
 impl Edit {
+    /// How the vehicle itself stands after the write; `file` = how it stands now.
+    pub fn flipped_after(&self, file: bool) -> bool {
+        file != self.flip
+    }
+
+    /// How `add[j]` stands: like the vehicle it goes behind (after its own flip), unless marked in `flip_new`.
+    pub fn new_flipped(&self, file: bool, j: usize) -> bool {
+        self.flipped_after(file) != self.flip_new.contains(&j)
+    }
+
     /// Only what is to be inserted behind the vehicle (all that is left of the marks of a deleted one).
     fn inserts(&self) -> Edit {
-        Edit { old: self.old.clone(), add: self.add.clone(), drive_new: self.drive_new, flip_new: self.flip_new.clone(), ..Edit::default() }
+        Edit { old: self.old.clone(), add: self.add.clone(), drive_new: self.drive_new, flip_new: self.flip_new.clone(), load_new: self.load_new.clone(), ..Edit::default() }
     }
 
     fn is_nothing(&self) -> bool {

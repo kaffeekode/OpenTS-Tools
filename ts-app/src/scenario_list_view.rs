@@ -69,9 +69,17 @@ pub(crate) fn msg_bar_with(ui: &mut egui::Ui, msg: &mut Msg, action: Option<&str
         .inner_margin(Margin::symmetric(12, 8))
         .show(ui, |ui| {
             ui.set_width(ui.available_width());
+            let text_width = (ui.available_width() - msg_bar_reserved(ui, action)).max(80.0);
             ui.horizontal(|ui| {
                 ui.label(RichText::new(if ok { "✓" } else { "×" }).color(c).strong());
-                ui.label(RichText::new(text).color(c));
+                // long texts (e.g. two results after a save) wrap beside the buttons
+                ui.vertical(|ui| {
+                    ui.set_width(text_width);
+                    // a very long report scrolls instead of pushing the page away
+                    egui::ScrollArea::vertical().id_salt("msg_text").max_height(msg_bar_max_text(ui)).auto_shrink([false, true]).show(ui, |ui| {
+                        ui.add(egui::Label::new(RichText::new(text).color(c)).wrap());
+                    });
+                });
                 ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
                     if ui.small_button("✕").on_hover_text(tr("Meldung ausblenden")).clicked() {
                         *msg = None;
@@ -85,6 +93,29 @@ pub(crate) fn msg_bar_with(ui: &mut egui::Ui, msg: &mut Msg, action: Option<&str
             });
         });
     clicked
+}
+
+/// The width of a message bar that is not for its text: icon, buttons and the gaps between them.
+fn msg_bar_reserved(ui: &egui::Ui, action: Option<&str>) -> f32 {
+    let font = egui::TextStyle::Button.resolve(ui.style());
+    let width = |t: String| ui.painter().layout_no_wrap(t, font.clone(), OK).size().x;
+    let gap = ui.spacing().item_spacing.x;
+    let button = |t: String| width(t) + 2.0 * ui.spacing().button_padding.x + gap;
+    width("✓".into()) + gap + button("✕".into()) + action.map_or(0.0, |a| button(format!("↶ {a}"))) + gap
+}
+
+/// The most room the text of a message bar takes: a third of the window.
+fn msg_bar_max_text(ui: &egui::Ui) -> f32 {
+    (ui.ctx().content_rect().height() / 3.0).max(64.0)
+}
+
+/// How high [`msg_bar_with`] gets in a place `width` wide.
+pub(crate) fn msg_bar_height(ui: &egui::Ui, text: &str, width: f32, action: Option<&str>) -> f32 {
+    // inner margin 12 left and right, 8 above and below, 1 px frame
+    let text_width = (width - 26.0 - msg_bar_reserved(ui, action)).max(80.0);
+    let font = egui::TextStyle::Body.resolve(ui.style());
+    let galley = ui.painter().layout(text.to_string(), font, OK, text_width);
+    galley.size().y.min(msg_bar_max_text(ui)).max(ui.spacing().interact_size.y) + 20.0
 }
 
 /// A small modal window with `body`, OK and Cancel. Returns `Some(true)` for OK, `Some(false)` for Cancel/Escape.
@@ -714,6 +745,42 @@ impl App {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_long_message_wraps_and_fits_its_bar() {
+        let ctx = egui::Context::default();
+        let text = "Szenario gespeichert (Sicherung angelegt). ".repeat(8);
+        let (mut heights, mut asked) = (Vec::new(), Vec::new());
+        for width in [500.0_f32, 2000.0] {
+            // twice: the first frame only measures
+            for _ in 0..2 {
+                let mut out = ctx.run_ui(Default::default(), |ui| {
+                    let r = egui::Rect::from_min_size(egui::pos2(0.0, 0.0), egui::vec2(width, 400.0));
+                    let mut child = ui.new_child(egui::UiBuilder::new().max_rect(r));
+                    let mut msg = Some((text.clone(), true));
+                    asked.push(msg_bar_height(&child, &text, width, Some("Rückgängig")));
+                    msg_bar_with(&mut child, &mut msg, Some("Rückgängig"));
+                    heights.push(child.min_rect().height());
+                    assert!(child.min_rect().width() <= width + 0.5, "{:?} in {width}", child.min_rect());
+                });
+                out.textures_delta.clear();
+            }
+        }
+        assert!(heights[1] > 1.5 * heights[3], "wrapped when narrow: {heights:?}");
+        assert!(heights.iter().zip(&asked).all(|(h, a)| *h <= a + 0.5), "{heights:?} {asked:?}");
+        // a report without end takes a third of the window at most
+        let long = text.repeat(40);
+        let screen = egui::Rect::from_min_size(egui::pos2(0.0, 0.0), egui::vec2(800.0, 600.0));
+        for _ in 0..2 {
+            let mut out = ctx.run_ui(egui::RawInput { screen_rect: Some(screen), ..Default::default() }, |ui| {
+                let mut child = ui.new_child(egui::UiBuilder::new().max_rect(screen));
+                msg_bar_with(&mut child, &mut Some((long.clone(), false)), None);
+                let (got, asked) = (child.min_rect().height(), msg_bar_height(&child, &long, 800.0, None));
+                assert!(asked <= 221.0 && got <= asked + 0.5, "{got} {asked}");
+            });
+            out.textures_delta.clear();
+        }
+    }
 
     fn entry(folder: &str, name: &str) -> ts_core::tools::ScenarioEntry {
         ts_core::tools::ScenarioEntry { route: "r".into(), folder: folder.into(), name: name.into(), class: String::new(), problems: Vec::new() }

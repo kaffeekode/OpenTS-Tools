@@ -92,7 +92,7 @@ fn sequence(p: &PendingSwaps, c: &ScenarioConsist, replace: Option<(&Place, &[Pa
         let edit = p.edit_of(c.index, v.pos);
         let me = Shown {
             blueprint: p.get(c.index, v.pos).map_or_else(|| v.blueprint.clone(), |a| a.new.clone()),
-            flipped: v.flipped != edit.is_some_and(|e| e.flip),
+            flipped: edit.map_or(v.flipped, |e| e.flipped_after(v.flipped)),
         };
         // the write copies the vehicle after its changes and inserts the new ones right behind it
         let copies = edit.map_or(0, |e| e.copies);
@@ -100,7 +100,7 @@ fn sequence(p: &PendingSwaps, c: &ScenarioConsist, replace: Option<(&Place, &[Pa
             out.extend(std::iter::repeat_n(me.clone(), 1 + copies));
         }
         if let Some(e) = edit {
-            out.extend(e.add.iter().enumerate().map(|(j, bp)| Shown { blueprint: bp.clone(), flipped: me.flipped != e.flip_new.contains(&j) }));
+            out.extend(e.add.iter().enumerate().map(|(j, bp)| Shown { blueprint: bp.clone(), flipped: e.new_flipped(v.flipped, j) }));
         }
     }
     out
@@ -184,6 +184,7 @@ fn mark(p: &mut PendingSwaps, c: &ScenarioConsist, place: &Place, parts: &[Part]
             p.edit(c.index, anchor.pos, &anchor.blueprint, |e| {
                 e.add = more.iter().map(|x| x.blueprint.clone()).collect();
                 e.flip_new = more.iter().enumerate().filter(|(_, x)| x.flipped != base).map(|(j, _)| j).collect();
+                e.load_new = more.iter().enumerate().filter_map(|(j, x)| Some((j, x.loaded?))).collect();
                 e.drive_new = drive.and_then(|d| d.checked_sub(n));
                 if e.drive_new.is_some() {
                     e.drive = false;
@@ -415,6 +416,55 @@ mod tests {
         assert_eq!(out[0].skip, None);
         let got: Vec<(String, bool)> = written(&p, &xml, 1).vehicles.iter().map(|v| (v.blueprint.id.clone(), v.flipped)).collect();
         assert_eq!(got[3..], [("c.xml".into(), true), ("d.xml".into(), false), ("e.xml".into(), true)]);
+    }
+
+    #[test]
+    fn added_vehicles_get_the_load_of_the_set_and_other_trains_stay() {
+        let (xml, file) = scenario(&[
+            train(1, Some(true), 0, &[("loco.xml", 0), ("a.xml", 0)]),
+            train(2, Some(false), 0, &[("loco.xml", 0), ("a.xml", 1)]),
+        ]);
+        let mut set = [part("c.xml", false), part("d.xml", false), part("e.xml", false)];
+        set[1].loaded = Some(true);
+        set[2].loaded = Some(false);
+        let (p, out) = replace(&PendingSwaps::default(), &xml, None, &file, &[place(1, &[2])], &set);
+        assert_eq!(out[0].skip, None);
+        let text = p.dry_run(&xml, None).unwrap();
+        let loads: Vec<&str> = text.split("<IsPreLoaded d:type=\"cDeltaString\">").skip(1).map(|x| x.split('<').next().unwrap()).collect();
+        assert_eq!(loads, ["eFalse", "eFalse", "eTrue", "eFalse", "eFalse", "eFalse"]);
+        assert_eq!(written(&p, &xml, 2), file[1]);
+    }
+
+    /// The tiles and the preview show a vehicle as turned as the write leaves it.
+    #[test]
+    fn new_vehicles_behind_one_that_is_flipped_show_as_written() {
+        let (xml, file) = mixed();
+        let mut p = PendingSwaps::default();
+        // 2 stands turned in the file and is turned back
+        p.edit(1, 2, &bp("a.xml"), |e| {
+            e.flip = true;
+            e.copies = 1;
+            e.add = vec![bp("c.xml"), bp("d.xml")];
+            e.flip_new = [1].into();
+        });
+        let shown: Vec<bool> = sequence(&p, &file[0], None).iter().map(|s| s.flipped).collect();
+        assert_eq!(shown, written(&p, &xml, 1).vehicles.iter().map(|v| v.flipped).collect::<Vec<_>>());
+        let e = p.edit_of(1, 2).unwrap();
+        assert_eq!((e.flipped_after(true), e.new_flipped(true, 0), e.new_flipped(true, 1)), (false, false, true));
+    }
+
+    #[test]
+    fn the_player_keeps_the_own_locomotive_when_another_comes_in_front_of_it() {
+        // the index counts locomotives only: the first one, at position 3
+        let (xml, file) = scenario(&[train(1, Some(true), 0, &[("a.xml", 0), ("a.xml", 0), ("loco.xml", 0)])]);
+        assert_eq!(file[0].driven, Some(3));
+        for (set, want) in [(vec![part("loco2.xml", false)], 2), (vec![part("loco2.xml", false), part("c.xml", false), part("d.xml", false)], 4)] {
+            let (p, out) = replace(&PendingSwaps::default(), &xml, None, &file, &[place(1, &[1, 2])], &set);
+            assert_eq!(out[0].skip, None);
+            let new = written(&p, &xml, 1);
+            assert_eq!(new.driven, Some(want));
+            assert_eq!(new.vehicles[want - 1].blueprint.id, "loco.xml");
+        }
     }
 
     #[test]
