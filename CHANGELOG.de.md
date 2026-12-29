@@ -9,8 +9,15 @@
 - „Durch Verband ersetzen“ schlägt oben in der Liste bis zu fünf passende Verbände vor
 - Bei der ersten Anbieterwahl lassen sich jetzt auch einzelne Pakete eines Anbieters wählen
 
+### Verbessert
+- Wetter von Strecken und Szenarien: Die Suche versteht auch einen eingefügten Pfad (Anbieter\Produkt\Weather\Name.xml, auch Teile davon)
+
 ### Behoben
 - „Fehlende Assets“: „Vorkommen“ ließ sich bei mehreren fehlenden Assets nicht aufklappen
+- Später installierte Wetter fehlten in der Liste bis zum neuen Einlesen und wurden als nicht gefunden gemeldet
+- Die Wetterliste öffnet sich beim aktuellen Wetter
+- Beim Streckenwetter war immer der erste Eintrag der Liste vorausgewählt statt des aktuellen Wetters, und die Auswahl blieb bei der nächsten Strecke stehen
+- Ein Wetter eines Anbieters oder Produkts mit & im Namen wurde nicht erkannt und falsch geschrieben
 - Lange Meldungen nach dem Speichern wurden rechts abgeschnitten
 - Vor dem Speichern stimmte „gedreht“ bei neuen und ersetzten Fahrzeugen nicht immer
 - Nach Tauschen oder Einfügen konnte als gefahrene Lok eine gespeichert werden, die es im Zug nicht gab

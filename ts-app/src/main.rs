@@ -55,6 +55,7 @@ mod vehicle_tiles;
 mod vehicle_store;
 mod whats_new;
 mod view;
+mod weather_pick;
 
 use std::path::PathBuf;
 use std::sync::mpsc::{self, Receiver, Sender};
@@ -279,7 +280,8 @@ struct App {
     backup_dir: String,
     unused_items: Option<(String, Vec<String>)>,
     weather_list: Option<Vec<ts_core::weather::WeatherRef>>,
-    weather_sel: usize,
+    /// Choice and search text of the route's weather card.
+    route_weather: weather_pick::RouteWeather,
     weather_loading: bool,
     /// The `Assets` folder `weather_list` belongs to.
     weather_root: PathBuf,
@@ -397,7 +399,7 @@ impl App {
             backup_dir: String::new(),
             unused_items: None,
             weather_list: None,
-            weather_sel: 0,
+            route_weather: Default::default(),
             weather_loading: false,
             weather_root: PathBuf::new(),
             imgui: Default::default(),
@@ -514,6 +516,7 @@ impl App {
     fn select_route(&mut self, route: RouteInfo) {
         self.confirm_delete = false;
         self.scen = Default::default();
+        self.route_weather = Default::default();
         self.obj_hits.clear();
         self.selected = Some(route.folder.clone());
         self.scenarios = list_scenarios(&PathBuf::from(self.railworks.trim()).join("Content").join("Routes").join(&route.folder), &self.language);
@@ -781,8 +784,8 @@ impl App {
         }
     }
 
-    /// The weather files of the install: from `weather_list.txt` next to the program, else scanned once in the
-    /// background (and kept there); `rescan` reads `Assets` again.
+    /// The weather files of the install: `weather_list.txt` next to the program first, then read again from `Assets`
+    /// once per start in the background (and kept there); `rescan` reads `Assets` again.
     pub(crate) fn ensure_weather(&mut self, rescan: bool) {
         let assets = PathBuf::from(self.railworks.trim()).join("Assets");
         if assets != self.weather_root {
@@ -794,11 +797,9 @@ impl App {
             return;
         }
         let file = std::env::current_exe().ok().and_then(|p| p.parent().map(std::path::Path::to_path_buf)).unwrap_or_default().join("weather_list.txt");
+        // the kept list is shown at once; the scan behind it finds what was installed since
         if !rescan {
             self.weather_list = ts_core::weather::load_list(&file, &assets);
-            if self.weather_list.is_some() {
-                return;
-            }
         }
         self.weather_loading = true;
         let tx = self.tx.clone();

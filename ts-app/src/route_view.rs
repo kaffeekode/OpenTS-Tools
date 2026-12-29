@@ -7,6 +7,7 @@ use eframe::egui::Margin;
 use ts_core::providers::ProviderUse;
 use ts_core::content::is_vehicle_reference;
 use crate::i18n::{tf, tr};
+use crate::weather_pick::{WeatherAction, WeatherCard};
 
 #[derive(Clone, Copy, PartialEq, Eq)]
 pub(crate) enum RouteTab {
@@ -638,7 +639,10 @@ impl App {
             });
             if answer == Some(true) {
                 self.status = match ts_core::tools::restore_from_bak(&f) {
-                    Ok(true) => tr("RouteProperties.xml aus .bak wiederhergestellt."),
+                    Ok(true) => {
+                        self.route_weather.choice = None;
+                        tr("RouteProperties.xml aus .bak wiederhergestellt.")
+                    }
                     Ok(false) => tr("Keine .bak vorhanden: nichts geändert."),
                     Err(e) => tf("Wiederherstellen fehlgeschlagen: {}", &[&e]),
                 };
@@ -654,40 +658,27 @@ impl App {
             .and_then(|b| ts_core::weather::route_weather(&String::from_utf8_lossy(&b)));
         let mut set_weather: Option<ts_core::weather::WeatherRef> = None;
         theme::titled_card(ui, &tr("Wetter der Strecke"), &tr("Ändert das Wetter-Blueprint in RouteProperties.xml (lose Strecken; .bak, .MD5 wird gelöscht). Gelistet werden Wetterdateien aus Assets, auch aus .ap-Archiven."), |ui| {
-            match &current {
-                Some(c) => ui.label(RichText::new(tf("Aktuell: {} / {} / {}", &[&c.provider, &c.product, &c.id])).color(MUTED)),
-                None => ui.label(RichText::new(tr("Kein Wetter-Blueprint in RouteProperties.xml")).color(MUTED)),
+            self.route_weather.bind(&dir);
+            let choice = self.route_weather.choice.clone();
+            let card = WeatherCard {
+                salt: "weather_sel",
+                list: self.weather_list.as_deref(),
+                current: current.as_ref(),
+                none_text: tr("Kein Wetter-Blueprint in RouteProperties.xml"),
+                shown: choice.as_ref().or(current.as_ref()),
+                enabled: current.is_some(),
+                loading: self.weather_loading,
             };
-            let list = self.weather_list.clone().unwrap_or_default();
-            if self.weather_list.is_none() {
-                ui.horizontal(|ui| {
-                    ui.spinner();
-                    ui.label(RichText::new(tr("Wetterdateien werden gesucht (auch in .ap) …")).color(MUTED));
-                });
-            } else if list.is_empty() {
-                ui.label(tr("Keine Wetterdateien in Assets gefunden."));
-            } else {
-                self.weather_sel = self.weather_sel.min(list.len() - 1);
-                let label = |w: &ts_core::weather::WeatherRef| format!("{} · {}", w.provider, w.id.trim_start_matches("Weather\\").trim_end_matches(".xml"));
-                ui.horizontal(|ui| {
-                    egui::ComboBox::from_id_salt("weather_sel")
-                        .width(360.0)
-                        .selected_text(label(&list[self.weather_sel]))
-                        .show_ui(ui, |ui| {
-                            for (i, w) in list.iter().enumerate() {
-                                ui.selectable_value(&mut self.weather_sel, i, label(w));
-                            }
-                        });
-                    if theme::primary_button(ui, &tr("Setzen")).clicked() {
-                        set_weather = Some(list[self.weather_sel].clone());
-                    }
-                    if ui.add_enabled(!self.weather_loading, egui::Button::new(tr("Neu einlesen"))).on_hover_text(tr("Liest die Wetterdateien aus Assets noch einmal, zum Beispiel nach dem Installieren.")).clicked() {
-                        self.ensure_weather(true);
-                    }
-                    if self.weather_loading && self.weather_list.is_some() {
-                        ui.spinner();
-                    }
-                });
+            let changed = choice.as_ref().filter(|w| current.as_ref().is_some_and(|c| !c.same(w)));
+            let action = card.show(ui, &mut self.route_weather.filter, |ui| {
+                if ui.add_enabled_ui(changed.is_some(), |ui| theme::primary_button(ui, &tr("Setzen"))).inner.clicked() {
+                    set_weather = changed.cloned();
+                }
+            });
+            match action {
+                Some(WeatherAction::Choose(w)) => self.route_weather.choose(w, current.as_ref()),
+                Some(WeatherAction::Rescan) => self.ensure_weather(true),
+                None => {}
             }
         });
         ui.add_space(10.0);
@@ -814,7 +805,10 @@ impl App {
         }
         if let Some(w) = set_weather {
             self.status = match ts_core::weather::set_route_weather(&dir, &w) {
-                Ok(_) => tf("Wetter gesetzt: {} (Sicherung: RouteProperties.xml.bak)", &[&w.id]),
+                Ok(_) => {
+                    self.route_weather.choice = None;
+                    tf("Wetter gesetzt: {} (Sicherung: RouteProperties.xml.bak)", &[&w.id])
+                }
                 Err(e) => tf("Wetter setzen fehlgeschlagen: {}", &[&e]),
             };
         }
@@ -850,7 +844,7 @@ mod tests {
         let place = ts_core::content::MissingPlace { path: "a".into(), kind: ts_core::content::ItemKind::Scenery, file: "f".into(), position: None, packed: false };
         let mut rects = [egui::Rect::NOTHING; 2];
         let mut heights = [0.0_f32; 2];
-        let mut run = |events: Vec<egui::Event>, rects: &mut [egui::Rect; 2], heights: &mut [f32; 2]| {
+        let run = |events: Vec<egui::Event>, rects: &mut [egui::Rect; 2], heights: &mut [f32; 2]| {
             let input = egui::RawInput { screen_rect: Some(egui::Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(600.0, 600.0))), events, ..Default::default() };
             let mut out = ctx.run_ui(input, |ui| {
                 for (i, path) in ["a", "b"].into_iter().enumerate() {

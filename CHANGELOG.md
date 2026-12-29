@@ -9,8 +9,15 @@
 - "Replace with a train set" suggests up to five fitting train sets at the top of the list
 - The first choice of providers now lets you pick single packages of a provider
 
+### Improved
+- Weather of routes and scenarios: the search also understands a pasted path (Provider\Product\Weather\Name.xml, also partial)
+
 ### Fixed
 - "Missing assets": "Occurrences" did not open when several assets were missing
+- Weathers installed later were missing from the list until it was read again, and were reported as not found
+- The weather list opens at the current weather
+- The route weather always preselected the first entry of the list instead of the current weather, and the selection carried over to the next route
+- A weather of a provider or product with & in its name was not recognised and was written incorrectly
 - Long messages after saving were cut off on the right
 - Before saving, “turned” was not always right for new and replaced vehicles
 - After swapping or inserting, the saved driven locomotive could be one the train did not have
