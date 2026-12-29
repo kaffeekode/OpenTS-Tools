@@ -1,7 +1,7 @@
 //! The weather card shared by route and scenario: current weather, searchable list, rescan. It only reports what
 //! was chosen; writing or marking is up to the caller.
 
-use crate::i18n::{tf, tr};
+use crate::i18n::tr;
 use crate::theme::{MUTED, WARN};
 use eframe::egui::{self, RichText};
 use std::path::{Path, PathBuf};
@@ -59,13 +59,12 @@ impl WeatherCard<'_> {
     pub fn show(self, ui: &mut egui::Ui, filter: &mut String, beside: impl FnOnce(&mut egui::Ui)) -> Option<WeatherAction> {
         let mut action = None;
         let list = self.list.filter(|l| !l.is_empty());
-        match self.current {
-            None => ui.label(RichText::new(&self.none_text).color(MUTED)),
-            Some(c) => ui.label(RichText::new(tf("Aktuell: {} / {} / {}", &[&c.provider, &c.product, &c.id])).color(MUTED)),
-        };
+        if self.current.is_none() {
+            ui.label(RichText::new(&self.none_text).color(MUTED));
+        }
         if let (Some(list), Some(c)) = (list, self.current) {
             if !list.iter().any(|w| w.same(c)) {
-                ui.colored_label(WARN, tr("Das aktuelle Wetter ist nicht unter den installierten Wetterdateien."));
+                ui.colored_label(WARN, tr("Das aktuelle Wetter wurde in den Assets nicht gefunden."));
             }
         }
         match self.list {
@@ -197,7 +196,7 @@ mod tests {
         let drawn = frame(&ctx, &list, &current, &mut String::new(), vec![]).0;
         let has = |t: &str| drawn.iter().any(|d| d.0 == t);
         assert!(has("Acme · Fog") && !has("Acme · Cloudy"), "{drawn:?}");
-        assert!(has("Das aktuelle Wetter ist nicht unter den installierten Wetterdateien."), "{drawn:?}");
+        assert!(has("Das aktuelle Wetter wurde in den Assets nicht gefunden."), "{drawn:?}");
     }
 
     #[test]

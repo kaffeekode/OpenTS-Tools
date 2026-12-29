@@ -844,7 +844,7 @@ mod tests {
         let place = ts_core::content::MissingPlace { path: "a".into(), kind: ts_core::content::ItemKind::Scenery, file: "f".into(), position: None, packed: false };
         let mut rects = [egui::Rect::NOTHING; 2];
         let mut heights = [0.0_f32; 2];
-        let mut run = |events: Vec<egui::Event>, rects: &mut [egui::Rect; 2], heights: &mut [f32; 2]| {
+        let run = |events: Vec<egui::Event>, rects: &mut [egui::Rect; 2], heights: &mut [f32; 2]| {
             let input = egui::RawInput { screen_rect: Some(egui::Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(600.0, 600.0))), events, ..Default::default() };
             let mut out = ctx.run_ui(input, |ui| {
                 for (i, path) in ["a", "b"].into_iter().enumerate() {
