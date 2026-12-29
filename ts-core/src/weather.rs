@@ -164,44 +164,31 @@ pub fn list_weather(assets: &Path) -> Vec<WeatherRef> {
 /// folder (entries are relative to the archive's folder). Slower: every archive is opened.
 pub fn list_weather_with_archives(assets: &Path) -> Vec<WeatherRef> {
     let mut out = list_weather(assets);
-    for ap in crate::tools::list_ap_files(assets) {
-        let Some(product_dir) = ap.parent() else { continue };
-        let Ok(rel) = product_dir.strip_prefix(assets) else { continue };
-        let comps: Vec<_> = rel.components().collect();
-        if comps.len() != 2 {
-            continue;
-        }
-        let provider = comps[0].as_os_str().to_string_lossy().to_string();
-        let product = comps[1].as_os_str().to_string_lossy().to_string();
-        let Ok(entries) = crate::tools::list_ap_entries(&ap) else { continue };
-        for (name, _) in entries {
-            let parts: Vec<&str> = name.split(['/', '\\']).filter(|p| !p.is_empty()).collect();
-            if parts.len() != 2 || !parts[0].eq_ignore_ascii_case("weather") {
-                continue;
-            }
-            let lower = parts[1].to_ascii_lowercase();
-            let Some(stem) = lower.strip_suffix(".xml").or_else(|| lower.strip_suffix(".bin")) else { continue };
-            let stem = &parts[1][..stem.len()];
-            out.push(WeatherRef { provider: provider.clone(), product: product.clone(), id: format!("Weather\\{stem}.xml") });
-        }
-    }
+    // only the product folders are searched: walking all of `Assets` for archives takes many seconds
     for provider in fs::read_dir(assets).into_iter().flatten().flatten() {
         for product in fs::read_dir(provider.path()).into_iter().flatten().flatten() {
-            let Ok(names) = pak_names(&product.path().join("Blueprints.pak")) else { continue };
-            for name in names {
-                let parts: Vec<&str> = name.split(['/', '\\']).collect();
+            let (provider, product_name) = (provider.file_name().to_string_lossy().to_string(), product.file_name().to_string_lossy().to_string());
+            let mut add = |name: &str| {
+                let parts: Vec<&str> = name.split(['/', '\\']).filter(|p| !p.is_empty()).collect();
                 if parts.len() != 2 || !parts[0].eq_ignore_ascii_case("weather") {
-                    continue;
+                    return;
                 }
-                let Some((stem, ext)) = parts[1].rsplit_once('.') else { continue };
-                if !ext.eq_ignore_ascii_case("xml") && !ext.eq_ignore_ascii_case("bin") {
-                    continue;
+                let Some((stem, ext)) = parts[1].rsplit_once('.') else { return };
+                if ext.eq_ignore_ascii_case("xml") || ext.eq_ignore_ascii_case("bin") {
+                    out.push(WeatherRef { provider: provider.clone(), product: product_name.clone(), id: format!("Weather\\{stem}.xml") });
                 }
-                out.push(WeatherRef {
-                    provider: provider.file_name().to_string_lossy().to_string(),
-                    product: product.file_name().to_string_lossy().to_string(),
-                    id: format!("Weather\\{stem}.xml"),
-                });
+            };
+            for file in fs::read_dir(product.path()).into_iter().flatten().flatten() {
+                let path = file.path();
+                if path.extension().is_some_and(|e| e.eq_ignore_ascii_case("ap")) {
+                    if let Ok(entries) = crate::tools::list_ap_entries(&path) {
+                        entries.iter().for_each(|(name, _)| add(name));
+                    }
+                } else if file.file_name().eq_ignore_ascii_case("Blueprints.pak") {
+                    if let Ok(names) = pak_names(&path) {
+                        names.iter().for_each(|name| add(name));
+                    }
+                }
             }
         }
     }
