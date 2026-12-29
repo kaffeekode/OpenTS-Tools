@@ -58,23 +58,11 @@ impl WeatherCard<'_> {
     /// `beside` adds buttons right of the list.
     pub fn show(self, ui: &mut egui::Ui, filter: &mut String, beside: impl FnOnce(&mut egui::Ui)) -> Option<WeatherAction> {
         let mut action = None;
-        let mut open_list = false;
         let list = self.list.filter(|l| !l.is_empty());
-        ui.horizontal_wrapped(|ui| {
-            let Some(c) = self.current else {
-                ui.label(RichText::new(&self.none_text).color(MUTED));
-                return;
-            };
-            ui.label(RichText::new(tf("Aktuell: {} / {} / {}", &[&c.provider, &c.product, &c.id])).color(MUTED));
-            let usable = self.enabled && list.is_some() && !(c.provider.is_empty() && c.product.is_empty());
-            let button = ui
-                .add_enabled(usable, egui::Button::new(tr("In die Suche übernehmen")).small())
-                .on_hover_text(tr("Schreibt Anbieter und Produkt des aktuellen Wetters ins Suchfeld und öffnet die Liste."));
-            if button.clicked() {
-                *filter = format!("{}\\{}\\", c.provider, c.product);
-                open_list = true;
-            }
-        });
+        match self.current {
+            None => ui.label(RichText::new(&self.none_text).color(MUTED)),
+            Some(c) => ui.label(RichText::new(tf("Aktuell: {} / {} / {}", &[&c.provider, &c.product, &c.id])).color(MUTED)),
+        };
         if let (Some(list), Some(c)) = (list, self.current) {
             if !list.iter().any(|w| w.same(c)) {
                 ui.colored_label(WARN, tr("Das aktuelle Wetter ist nicht unter den installierten Wetterdateien."));
@@ -126,11 +114,6 @@ impl WeatherCard<'_> {
                     })
                 });
                 let response = combo.inner.response;
-                // only now: opened before the list is drawn, the click on the button would close it again
-                if open_list {
-                    egui::Popup::open_id(ui.ctx(), egui::Popup::default_response_id(&response));
-                    ui.ctx().request_repaint();
-                }
                 if let Some(w) = self.shown {
                     response.on_hover_text(w.path());
                 }
@@ -186,23 +169,18 @@ mod tests {
     }
 
     #[test]
-    fn the_button_fills_the_search_and_opens_the_list() {
+    fn a_pasted_path_narrows_the_list_and_choosing_reports_it() {
         let ctx = egui::Context::default();
         let list = [weather("Line", "Cloudy"), weather("Line", "Rain"), weather("Line2", "Snow")];
         let current = weather("Line", "Cloudy");
-        let mut filter = String::new();
-        assert!(click(&ctx, &list, &current, &mut filter, "In die Suche übernehmen").is_none());
-        assert_eq!(filter, "Acme\\Line\\");
+        let mut filter = "Acme\\Line\\".to_string();
+        assert!(click(&ctx, &list, &current, &mut filter, "Acme · Cloudy").is_none());
         for _ in 0..3 {
             frame(&ctx, &list, &current, &mut filter, vec![]);
         }
         let drawn = frame(&ctx, &list, &current, &mut filter, vec![]).0;
         let has = |t: &str| drawn.iter().any(|d| d.0 == t);
         assert!(has("Acme · Rain") && !has("Acme · Snow"), "{drawn:?}");
-        // pressed again while the list is open: it stays open
-        click(&ctx, &list, &current, &mut filter, "In die Suche übernehmen");
-        frame(&ctx, &list, &current, &mut filter, vec![]);
-        assert!(frame(&ctx, &list, &current, &mut filter, vec![]).0.iter().any(|d| d.0 == "Acme · Rain"));
         // choosing only reports the choice
         match click(&ctx, &list, &current, &mut filter, "Acme · Rain") {
             Some(WeatherAction::Choose(w)) => assert_eq!(w, list[1]),

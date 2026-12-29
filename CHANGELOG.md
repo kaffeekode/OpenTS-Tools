@@ -4,7 +4,6 @@
 
 ### Improved
 - Weather of routes and scenarios: the search also understands a pasted path (Provider\Product\Weather\Name.xml, also partial)
-- A new button puts provider and product of the current weather into the search and opens the list
 
 ### Fixed
 - "Missing assets": "Occurrences" did not open when several assets were missing
