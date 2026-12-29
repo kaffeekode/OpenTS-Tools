@@ -1,6 +1,6 @@
 # What's new
 
-## 2026.12.27
+## 2026.12.29
 
 ### New
 - Train sets under Rolling stock: save your own vehicle sequences with a name and assign routes; all installed consists are listed there by themselves, editing one makes your own copy

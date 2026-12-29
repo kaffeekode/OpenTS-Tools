@@ -1,6 +1,6 @@
 # Was ist neu?
 
-## 2026.12.27
+## 2026.12.29
 
 ### Neu
 - Verbände unter Rollmaterial: eigene Fahrzeugfolgen mit Namen speichern und Strecken zuordnen; alle installierten Consists stehen dort von selbst zur Auswahl, beim Bearbeiten entsteht eine eigene Kopie
