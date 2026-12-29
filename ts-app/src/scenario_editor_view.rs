@@ -18,6 +18,7 @@ use ts_core::scenario_items as si;
 use ts_core::scenario_marks::{PropsMarks, Refusal, ScenarioMarks};
 use ts_core::scenario_props as sp;
 use ts_core::weather::WeatherRef;
+use crate::weather_pick::{WeatherAction, WeatherCard};
 
 /// The tab of the workspace: "Fahrzeuge", or a sub-tab of "Eigenschaften".
 #[derive(Default, Clone, Copy, PartialEq, Eq)]
@@ -623,70 +624,26 @@ impl App {
             });
         });
 
-        let mut set_weather: Option<WeatherRef> = None;
-        let mut rescan = false;
+        let mut action = None;
         theme::titled_card(ui, &tr("Wetter"), &tr("Ändert das Wetter-Blueprint in ScenarioProperties.xml. Gelistet werden Wetterdateien aus Assets, auch aus .ap-Archiven."), |ui| {
-            match &st.ed.file.weather {
-                Some(c) => ui.label(RichText::new(tf("Aktuell: {} / {} / {}", &[&c.provider, &c.product, &c.id])).color(MUTED)),
-                None => ui.label(RichText::new(tr("Kein Wetter-Blueprint gefunden")).color(MUTED)),
+            let card = WeatherCard {
+                salt: "scen_weather",
+                list: self.weather_list.as_deref(),
+                current: st.ed.file.weather.as_ref(),
+                none_text: tr("Kein Wetter-Blueprint gefunden"),
+                shown: marks.props.weather.as_ref().or(st.ed.file.weather.as_ref()),
+                enabled: loose && st.ed.file.weather.is_some(),
+                loading: self.weather_loading,
             };
-            match &self.weather_list {
-                None => {
-                    ui.horizontal(|ui| {
-                        ui.spinner();
-                        ui.label(RichText::new(tr("Wetterdateien werden gesucht …")).color(MUTED));
-                    });
-                }
-                Some(list) if list.is_empty() => {
-                    ui.label(tr("Keine Wetterdateien in Assets gefunden."));
-                }
-                Some(list) => {
-                    let label = |w: &WeatherRef| format!("{} · {}", w.provider, w.id.rsplit(char::from(92)).next().unwrap_or("").trim_end_matches(".xml"));
-                    let shown = marks.props.weather.as_ref().or(st.ed.file.weather.as_ref()).cloned();
-                    ui.horizontal(|ui| {
-                    ui.add_enabled_ui(loose && st.ed.file.weather.is_some(), |ui| {
-                        // stays open on a click inside, for the search field
-                        egui::ComboBox::from_id_salt("scen_weather").width(340.0).height(420.0).close_behavior(egui::PopupCloseBehavior::CloseOnClickOutside).selected_text(shown.as_ref().map(label).unwrap_or_default()).show_ui(ui, |ui| {
-                            let search = ui.add(egui::TextEdit::singleline(&mut st.ed.weather_filter).hint_text(tr("Suchen …")).desired_width(f32::INFINITY));
-                            if ui.memory(|m| m.focused().is_none()) {
-                                search.request_focus();
-                            }
-                            let words: Vec<String> = st.ed.weather_filter.to_lowercase().split_whitespace().map(str::to_string).collect();
-                            let mut any = false;
-                            for w in list.iter() {
-                                let text = label(w);
-                                let low = format!("{text} {}", w.product).to_lowercase();
-                                if !words.iter().all(|x| low.contains(x)) {
-                                    continue;
-                                }
-                                any = true;
-                                if ui.selectable_label(shown.as_ref() == Some(w), text).clicked() {
-                                    set_weather = Some(w.clone());
-                                    st.ed.weather_filter.clear();
-                                    ui.close();
-                                }
-                            }
-                            if !any {
-                                ui.label(RichText::new(tr("Nichts gefunden")).color(MUTED));
-                            }
-                        });
-                    });
-                    if ui.add_enabled(!self.weather_loading, egui::Button::new(tr("Neu einlesen"))).on_hover_text(tr("Liest die Wetterdateien aus Assets noch einmal, zum Beispiel nach dem Installieren.")).clicked() {
-                        rescan = true;
-                    }
-                    if self.weather_loading {
-                        ui.spinner();
-                    }
-                    });
-                }
-            }
+            action = card.show(ui, &mut st.ed.weather_filter, |_| {});
         });
-        if rescan {
-            self.ensure_weather(true);
-        }
-        if let Some(w) = set_weather {
-            let old = st.ed.file.weather.clone();
-            Self::mark_prop(st, "weather", |m| m.weather = (Some(&w) != old.as_ref()).then_some(w));
+        match action {
+            Some(WeatherAction::Rescan) => self.ensure_weather(true),
+            Some(WeatherAction::Choose(w)) => {
+                let old = st.ed.file.weather.clone();
+                Self::mark_prop(st, "weather", |m| m.weather = (!old.is_some_and(|o| o.same(&w))).then_some(w));
+            }
+            None => {}
         }
 
         theme::titled_card(ui, &tr("Szenario-Klasse"), &tr("Steht in ScenarioProperties.xml (nur lose Szenarien). Geändert wird nur die Klasse."), |ui| {

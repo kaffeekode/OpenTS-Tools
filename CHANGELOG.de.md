@@ -2,8 +2,14 @@
 
 ## 2026.12.27
 
+### Verbessert
+- Wetter von Strecken und Szenarien: Die Suche versteht auch einen eingefügten Pfad (Anbieter\Produkt\Weather\Name.xml, auch Teile davon)
+- Ein neuer Knopf schreibt Anbieter und Produkt des aktuellen Wetters in die Suche und öffnet die Liste
+
 ### Behoben
 - „Fehlende Assets“: „Vorkommen“ ließ sich bei mehreren fehlenden Assets nicht aufklappen
+- Beim Streckenwetter war immer der erste Eintrag der Liste vorausgewählt statt des aktuellen Wetters, und die Auswahl blieb bei der nächsten Strecke stehen
+- Ein Wetter eines Anbieters oder Produkts mit & im Namen wurde nicht erkannt und falsch geschrieben
 
 ## 2026.12.26.2
 

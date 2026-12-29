@@ -7,6 +7,7 @@ use std::io;
 use std::path::Path;
 
 use crate::error::{Error, Result};
+use crate::route_info::unescape;
 
 /// One weather blueprint: provider, product and blueprint id (`Weather\Name.xml`).
 #[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord)]
@@ -14,6 +15,58 @@ pub struct WeatherRef {
     pub provider: String,
     pub product: String,
     pub id: String,
+}
+
+/// Lower case, `\` as separator, without the `.xml`/`.bin` ending.
+fn plain(path: &str) -> String {
+    let mut s = path.to_lowercase().replace('/', "\\");
+    if s.ends_with(".xml") || s.ends_with(".bin") {
+        s.truncate(s.len() - 4);
+    }
+    s
+}
+
+impl WeatherRef {
+    /// File name of the blueprint without folder and ending.
+    pub fn name(&self) -> &str {
+        let file = self.id.rsplit(['\\', '/']).next().unwrap_or_default();
+        match file.len().checked_sub(4).and_then(|i| file.split_at_checked(i)) {
+            Some((stem, ext)) if ext.eq_ignore_ascii_case(".xml") || ext.eq_ignore_ascii_case(".bin") => stem,
+            _ => file,
+        }
+    }
+
+    /// `Provider\Product\Weather\Name.xml`.
+    pub fn path(&self) -> String {
+        format!("{}\\{}\\{}", self.provider, self.product, self.id)
+    }
+
+    /// The same blueprint: case, separators and `.xml`/`.bin` do not matter.
+    pub fn same(&self, other: &WeatherRef) -> bool {
+        plain(&self.path()) == plain(&other.path())
+    }
+
+    /// Whether the search text finds this weather. A text with `\` or `/` or ending in `.xml`/`.bin` is a path or
+    /// a part of one (everything up to an `Assets` folder is ignored); anything else is a list of words that must
+    /// all be in "provider · name product".
+    pub fn matches(&self, query: &str) -> bool {
+        let query = query.trim().trim_matches('"').trim().to_lowercase();
+        if query.contains(['\\', '/']) || query.ends_with(".xml") || query.ends_with(".bin") {
+            let query = plain(&query);
+            let mut parts: Vec<&str> = query.split('\\').filter(|p| !matches!(*p, "" | "..." | "…")).collect();
+            if let Some(at) = parts.iter().rposition(|p| *p == "assets") {
+                parts.drain(..=at);
+            }
+            let mut wanted = parts.join("\\");
+            // `Provider\Product\` must not find `Product2`
+            if query.ends_with('\\') && !wanted.is_empty() {
+                wanted.push('\\');
+            }
+            return plain(&self.path()).contains(&wanted);
+        }
+        let text = format!("{} · {} {}", self.provider, self.name(), self.product).to_lowercase();
+        query.split_whitespace().all(|w| text.contains(w))
+    }
 }
 
 fn between<'a>(s: &'a str, open: &str, close: &str) -> Option<(usize, usize, &'a str)> {
@@ -59,11 +112,8 @@ pub fn load_list(file: &Path, assets: &Path) -> Option<Vec<WeatherRef>> {
 pub fn route_weather(xml: &str) -> Option<WeatherRef> {
     let (a, b) = weather_block(xml)?;
     let blk = &xml[a..b];
-    Some(WeatherRef {
-        provider: between(blk, "<Provider", "</Provider>")?.2.to_string(),
-        product: between(blk, "<Product", "</Product>")?.2.to_string(),
-        id: between(blk, "<BlueprintID", "</BlueprintID>")?.2.to_string(),
-    })
+    let text = |tag: &str| Some(unescape(between(blk, &format!("<{tag}"), &format!("</{tag}>"))?.2));
+    Some(WeatherRef { provider: text("Provider")?, product: text("Product")?, id: text("BlueprintID")? })
 }
 
 /// `xml` with the weather blueprint replaced.
@@ -72,7 +122,7 @@ pub fn with_weather(xml: &str, w: &WeatherRef) -> Option<String> {
     let mut blk = xml[a..b].to_string();
     for (tag, val) in [("Provider", &w.provider), ("Product", &w.product), ("BlueprintID", &w.id)] {
         let (s, e, _) = between(&blk, &format!("<{tag}"), &format!("</{tag}>"))?;
-        blk.replace_range(s..e, val);
+        blk.replace_range(s..e, &val.replace('&', "&amp;").replace('<', "&lt;").replace('>', "&gt;"));
     }
     Some(format!("{}{}{}", &xml[..a], blk, &xml[b..]))
 }
@@ -183,6 +233,59 @@ mod tests {
         assert_eq!(route_weather(&new).unwrap(), clear());
         assert!(new.ends_with("<Z/></a>"));
         assert!(with_weather("<a/>", &clear()).is_none());
+    }
+
+    fn weather(provider: &str, product: &str, name: &str) -> WeatherRef {
+        WeatherRef { provider: provider.into(), product: product.into(), id: format!("Weather\\{name}.xml") }
+    }
+
+    #[test]
+    fn a_pasted_path_finds_the_weather() {
+        let w = weather("Acme Rail", "North Line", "Heavy Rain");
+        for q in [
+            r"Acme Rail\North Line\Weather\Heavy Rain.xml",
+            "acme rail/north line/weather/heavy rain.bin",
+            r#" "X:\Games\RailWorks\Assets\Acme Rail\North Line\Weather\Heavy Rain.bin" "#,
+            r"...\Assets\ACME RAIL\North Line\Weather\Heavy Rain.xml",
+            r"Assets\Acme Rail\",
+            r"Acme Rail\North Line\",
+            r"Acme Rail\North Line",
+            r"North Line\Weather",
+            r"\Weather\Heavy",
+            "Heavy Rain.xml",
+        ] {
+            assert!(w.matches(q), "{q}");
+        }
+        for q in [r"Acme Rail\North\", r"Acme Rail\South Line", r"Other\North Line\Weather\Heavy Rain.xml", "Light Rain.xml"] {
+            assert!(!w.matches(q), "{q}");
+        }
+        assert!(!weather("Acme Rail", "North Line 2", "Heavy Rain").matches(r"Acme Rail\North Line\"));
+    }
+
+    #[test]
+    fn the_word_search_still_works() {
+        let w = weather("Acme Rail", "North Line", "Heavy Rain");
+        for q in ["", "  ", "rain", "rain acme", "north heavy", "acme rail · heavy"] {
+            assert!(w.matches(q), "{q}");
+        }
+        assert!(!w.matches("rain snow"));
+        assert!(!w.matches("weather"));
+    }
+
+    #[test]
+    fn the_same_weather_in_another_spelling() {
+        let a = weather("Acme", "Line", "Rain");
+        assert!(a.same(&WeatherRef { provider: "ACME".into(), product: "line".into(), id: "weather/rain.BIN".into() }));
+        assert!(!a.same(&weather("Acme", "Line", "Rain2")));
+        assert_eq!(a.name(), "Rain");
+    }
+
+    #[test]
+    fn special_characters_are_escaped_in_the_file() {
+        let w = weather("A & B", "<Line>", "Rain & Snow");
+        let xml = with_weather(XML, &w).unwrap();
+        assert!(xml.contains("A &amp; B") && xml.contains("&lt;Line&gt;"), "{xml}");
+        assert_eq!(route_weather(&xml).unwrap(), w);
     }
 
     #[test]
