@@ -771,8 +771,8 @@ impl App {
         }
     }
 
-    /// The weather files of the install: from `weather_list.txt` next to the program, else scanned once in the
-    /// background (and kept there); `rescan` reads `Assets` again.
+    /// The weather files of the install: `weather_list.txt` next to the program first, then read again from `Assets`
+    /// once per start in the background (and kept there); `rescan` reads `Assets` again.
     pub(crate) fn ensure_weather(&mut self, rescan: bool) {
         let assets = PathBuf::from(self.railworks.trim()).join("Assets");
         if assets != self.weather_root {
@@ -784,11 +784,9 @@ impl App {
             return;
         }
         let file = std::env::current_exe().ok().and_then(|p| p.parent().map(std::path::Path::to_path_buf)).unwrap_or_default().join("weather_list.txt");
+        // the kept list is shown at once; the scan behind it finds what was installed since
         if !rescan {
             self.weather_list = ts_core::weather::load_list(&file, &assets);
-            if self.weather_list.is_some() {
-                return;
-            }
         }
         self.weather_loading = true;
         let tx = self.tx.clone();
