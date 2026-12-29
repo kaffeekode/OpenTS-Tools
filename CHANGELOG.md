@@ -10,6 +10,7 @@
 - The first choice of providers now lets you pick single packages of a provider
 
 ### Fixed
+- "Missing assets": "Occurrences" did not open when several assets were missing
 - Long messages after saving were cut off on the right
 - Before saving, “turned” was not always right for new and replaced vehicles
 - After swapping or inserting, the saved driven locomotive could be one the train did not have
