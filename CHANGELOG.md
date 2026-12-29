@@ -1,6 +1,6 @@
 # What's new
 
-## 2026.12.27
+## 2026.12.29
 
 ### Improved
 - Weather of routes and scenarios: the search also understands a pasted path (Provider\Product\Weather\Name.xml, also partial)

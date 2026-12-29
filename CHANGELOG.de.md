@@ -1,6 +1,6 @@
 # Was ist neu?
 
-## 2026.12.27
+## 2026.12.29
 
 ### Verbessert
 - Wetter von Strecken und Szenarien: Die Suche versteht auch einen eingefügten Pfad (Anbieter\Produkt\Weather\Name.xml, auch Teile davon)
