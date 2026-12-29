@@ -1,9 +1,16 @@
 # What's new
 
-## 2026.12.27
+## 2026.12.29
+
+### Improved
+- Weather of routes and scenarios: the search also understands a pasted path (Provider\Product\Weather\Name.xml, also partial)
 
 ### Fixed
 - "Missing assets": "Occurrences" did not open when several assets were missing
+- Weathers installed later were missing from the list until it was read again, and were reported as not found
+- The weather list opens at the current weather
+- The route weather always preselected the first entry of the list instead of the current weather, and the selection carried over to the next route
+- A weather of a provider or product with & in its name was not recognised and was written incorrectly
 
 ## 2026.12.26.2
 
