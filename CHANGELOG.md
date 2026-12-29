@@ -7,6 +7,8 @@
 
 ### Fixed
 - "Missing assets": "Occurrences" did not open when several assets were missing
+- Weathers that exist only in a packed Blueprints.pak were missing from the list and reported as not found
+- The weather list opens at the current weather
 - The route weather always preselected the first entry of the list instead of the current weather, and the selection carried over to the next route
 - A weather of a provider or product with & in its name was not recognised and was written incorrectly
 

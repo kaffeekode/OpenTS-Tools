@@ -7,6 +7,8 @@
 
 ### Behoben
 - „Fehlende Assets“: „Vorkommen“ ließ sich bei mehreren fehlenden Assets nicht aufklappen
+- Wetter, die nur in einer gepackten Blueprints.pak liegen, fehlten in der Liste und wurden als nicht gefunden gemeldet
+- Die Wetterliste öffnet sich beim aktuellen Wetter
 - Beim Streckenwetter war immer der erste Eintrag der Liste vorausgewählt statt des aktuellen Wetters, und die Auswahl blieb bei der nächsten Strecke stehen
 - Ein Wetter eines Anbieters oder Produkts mit & im Namen wurde nicht erkannt und falsch geschrieben
 

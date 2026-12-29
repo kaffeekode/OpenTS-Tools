@@ -85,9 +85,12 @@ fn weather_block(xml: &str) -> Option<(usize, usize)> {
     Some((a, b))
 }
 
+/// Marks the kept list's format; a list without it is read again (older ones lack the packed weathers).
+const LIST_FORMAT: &str = "weather-list 2";
+
 /// Keeps the list of the scan of `assets` in `file`: the first line names the folder, then one blueprint per line.
 pub fn save_list(file: &Path, assets: &Path, list: &[WeatherRef]) -> io::Result<()> {
-    let mut out = format!("{}\n", assets.display());
+    let mut out = format!("{LIST_FORMAT}\t{}\n", assets.display());
     for w in list {
         out.push_str(&format!("{}\t{}\t{}\n", w.provider, w.product, w.id));
     }
@@ -98,7 +101,7 @@ pub fn save_list(file: &Path, assets: &Path, list: &[WeatherRef]) -> io::Result<
 pub fn load_list(file: &Path, assets: &Path) -> Option<Vec<WeatherRef>> {
     let text = fs::read_to_string(file).ok()?;
     let mut lines = text.lines();
-    if lines.next()? != assets.display().to_string() {
+    if lines.next()? != format!("{LIST_FORMAT}\t{}", assets.display()) {
         return None;
     }
     Some(
@@ -157,7 +160,7 @@ pub fn list_weather(assets: &Path) -> Vec<WeatherRef> {
     out
 }
 
-/// Like [`list_weather`], plus the weather files inside `.ap` archives that sit in a `Provider\Product`
+/// Like [`list_weather`], plus the weathers packed in a product's `Blueprints.pak` and the files inside `.ap` archives that sit in a `Provider\Product`
 /// folder (entries are relative to the archive's folder). Slower: every archive is opened.
 pub fn list_weather_with_archives(assets: &Path) -> Vec<WeatherRef> {
     let mut out = list_weather(assets);
@@ -182,9 +185,60 @@ pub fn list_weather_with_archives(assets: &Path) -> Vec<WeatherRef> {
             out.push(WeatherRef { provider: provider.clone(), product: product.clone(), id: format!("Weather\\{stem}.xml") });
         }
     }
+    for provider in fs::read_dir(assets).into_iter().flatten().flatten() {
+        for product in fs::read_dir(provider.path()).into_iter().flatten().flatten() {
+            let Ok(names) = pak_names(&product.path().join("Blueprints.pak")) else { continue };
+            for name in names {
+                let parts: Vec<&str> = name.split(['/', '\\']).collect();
+                if parts.len() != 2 || !parts[0].eq_ignore_ascii_case("weather") {
+                    continue;
+                }
+                let Some((stem, ext)) = parts[1].rsplit_once('.') else { continue };
+                if !ext.eq_ignore_ascii_case("xml") && !ext.eq_ignore_ascii_case("bin") {
+                    continue;
+                }
+                out.push(WeatherRef {
+                    provider: provider.file_name().to_string_lossy().to_string(),
+                    product: product.file_name().to_string_lossy().to_string(),
+                    id: format!("Weather\\{stem}.xml"),
+                });
+            }
+        }
+    }
     out.sort();
     out.dedup();
     out
+}
+
+/// The entry names of a `Blueprints.pak`, the packed blueprints of a product: a 20 byte header (`2ULB`, version 1,
+/// entry count, file length), then 24 bytes per entry (name length, name offset, data length, data offset, time).
+/// Only this table and the names are read.
+fn pak_names(path: &Path) -> io::Result<Vec<String>> {
+    use std::io::{Read, Seek, SeekFrom};
+    let bad = || io::Error::new(io::ErrorKind::InvalidData, "not a Blueprints.pak");
+    let mut file = fs::File::open(path)?;
+    let len = file.metadata()?.len();
+    let mut head = [0u8; 20];
+    file.read_exact(&mut head)?;
+    let u32_at = |b: &[u8], i: usize| u32::from_le_bytes([b[i], b[i + 1], b[i + 2], b[i + 3]]);
+    let size = u64::from(u32_at(&head, 8)) * 24;
+    if &head[..4] != b"2ULB" || u32_at(&head, 4) != 1 || size > len {
+        return Err(bad());
+    }
+    let mut table = vec![0; size as usize];
+    file.read_exact(&mut table)?;
+    let mut names = Vec::new();
+    for entry in table.chunks_exact(24) {
+        let (n, at) = (u32_at(entry, 0), u32_at(entry, 4));
+        if n > 1024 || u64::from(at) + u64::from(n) > len {
+            return Err(bad());
+        }
+        let mut name = vec![0; n as usize];
+        file.seek(SeekFrom::Start(u64::from(at)))?;
+        file.read_exact(&mut name)?;
+        names.push(String::from_utf8_lossy(&name).into_owned());
+    }
+    Ok(names)
 }
 
 /// Sets the weather of a loose route (one-time `RouteProperties.xml.bak`, `.MD5` deleted).
@@ -226,6 +280,36 @@ mod tests {
         assert_eq!(load_list(&file, Path::new("B")), None);
         std::fs::remove_file(&file).unwrap();
         assert_eq!(load_list(&file, Path::new("A")), None);
+    }
+
+    #[test]
+    fn lists_the_weathers_of_a_packed_blueprint_file() {
+        let assets = std::env::temp_dir().join(format!("ts-weather-pak-{}", std::process::id()));
+        let product = assets.join("Acme").join("Line");
+        fs::create_dir_all(&product).unwrap();
+        let names = ["Weather\\Packed Fog.bin", "Weather\\Deeper\\No.bin", "Scenery\\Tree.bin"];
+        let mut at = 20 + 24 * names.len();
+        let (mut table, mut blob) = (Vec::<u8>::new(), Vec::<u8>::new());
+        for n in names {
+            for v in [n.len(), at, 0, 0, 0, 0] {
+                table.extend((v as u32).to_le_bytes());
+            }
+            blob.extend(n.as_bytes());
+            at += n.len();
+        }
+        let mut pak = b"2ULB".to_vec();
+        for v in [1, names.len(), at, 0] {
+            pak.extend((v as u32).to_le_bytes());
+        }
+        pak.extend(table);
+        pak.extend(blob);
+        fs::write(product.join("Blueprints.pak"), &pak).unwrap();
+        let found = list_weather_with_archives(&assets);
+        assert_eq!(found, vec![WeatherRef { provider: "Acme".into(), product: "Line".into(), id: "Weather\\Packed Fog.xml".into() }]);
+        // cut off: ignored, no panic
+        fs::write(product.join("Blueprints.pak"), &pak[..50]).unwrap();
+        assert!(list_weather_with_archives(&assets).is_empty());
+        fs::remove_dir_all(&assets).unwrap();
     }
 
     #[test]

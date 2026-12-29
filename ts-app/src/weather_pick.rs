@@ -82,8 +82,10 @@ impl WeatherCard<'_> {
         }
         ui.horizontal(|ui| {
             if let Some(list) = list {
-                let combo = ui.add_enabled_ui(self.enabled, |ui| {
+                ui.add_enabled_ui(self.enabled, |ui| {
                     // stays open on a click inside, for the search field
+                    // opening the list scrolls to the selected weather (not drawn in the frame before = just opened)
+                    let seen = ui.scope_id().with((self.salt, "list"));
                     let combo = egui::ComboBox::from_id_salt(self.salt)
                         .width(360.0)
                         .height(420.0)
@@ -94,17 +96,30 @@ impl WeatherCard<'_> {
                         if ui.memory(|m| m.focused().is_none()) {
                             search.request_focus();
                         }
-                        let mut any = false;
+                        let now = ui.ctx().cumulative_frame_nr();
+                        let (last, since) = ui.data(|d| d.get_temp::<(u64, u64)>(seen)).unwrap_or_default();
+                        let since = if now > last + 1 { now } else { since };
+                        ui.data_mut(|d| d.insert_temp(seen, (now, since)));
                         let mut picked = None;
-                        for w in list.iter().filter(|w| w.matches(filter)) {
-                            any = true;
-                            if ui.selectable_label(self.shown.is_some_and(|s| s.same(w)), label(w)).on_hover_text(w.path()).clicked() {
-                                picked = Some(w.clone());
+                        // only the entries scroll, so the search field stays visible
+                        egui::ScrollArea::vertical().max_height(350.0).auto_shrink([false, true]).show(ui, |ui| {
+                            let mut any = false;
+                            for w in list.iter().filter(|w| w.matches(filter)) {
+                                any = true;
+                                let selected = self.shown.is_some_and(|s| s.same(w));
+                                let row = ui.selectable_label(selected, label(w)).on_hover_text(w.path());
+                                // the first frames only measure the list
+                                if selected && now - since < 3 {
+                                    row.scroll_to_me(Some(egui::Align::Center));
+                                }
+                                if row.clicked() {
+                                    picked = Some(w.clone());
+                                }
                             }
-                        }
-                        if !any {
-                            ui.label(RichText::new(tr("Nichts gefunden")).color(MUTED));
-                        }
+                            if !any {
+                                ui.label(RichText::new(tr("Nichts gefunden")).color(MUTED));
+                            }
+                        });
                         if let Some(w) = picked {
                             action = Some(WeatherAction::Choose(w));
                             filter.clear();
@@ -112,10 +127,6 @@ impl WeatherCard<'_> {
                         }
                     })
                 });
-                let response = combo.inner.response;
-                if let Some(w) = self.shown {
-                    response.on_hover_text(w.path());
-                }
             }
             beside(ui);
             if ui.add_enabled(!self.loading, egui::Button::new(tr("Neu einlesen"))).on_hover_text(tr("Liest die Wetterdateien aus Assets noch einmal, zum Beispiel nach dem Installieren.")).clicked() {
@@ -125,6 +136,10 @@ impl WeatherCard<'_> {
                 ui.spinner();
             }
         });
+        // the path of what the list shows as selected, so it follows a new choice at once
+        if let Some(w) = self.shown.filter(|_| list.is_some()) {
+            ui.label(RichText::new(w.path()).color(MUTED).small());
+        }
         action
     }
 }
@@ -186,6 +201,22 @@ mod tests {
             _ => panic!("nothing chosen"),
         }
         assert!(filter.is_empty());
+    }
+
+    #[test]
+    fn the_opened_list_shows_the_current_weather() {
+        let ctx = egui::Context::default();
+        let list: Vec<WeatherRef> = (0..80).map(|i| weather("Line", &format!("W{i:02}"))).collect();
+        let current = list[60].clone();
+        let mut filter = String::new();
+        click(&ctx, &list, &current, &mut filter, "Acme · W60");
+        for _ in 0..30 {
+            frame(&ctx, &list, &current, &mut filter, vec![]);
+        }
+        let drawn = frame(&ctx, &list, &current, &mut filter, vec![]).0;
+        // the closed box plus the row in the list
+        assert_eq!(drawn.iter().filter(|d| d.0 == "Acme · W60").count(), 2, "{drawn:?}");
+        assert!(!drawn.iter().any(|d| d.0 == "Acme · W00"), "{drawn:?}");
     }
 
     #[test]
