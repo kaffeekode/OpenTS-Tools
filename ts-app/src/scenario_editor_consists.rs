@@ -262,8 +262,8 @@ impl App {
                         st.ed.msg = to_msg(self.write_out_csv("scenario_stock", "Consist,Driver,Number,Blueprint", &rows));
                     }
                 });
-                if ui.add_enabled(!busy, egui::Button::new(tr("Neu laden"))).on_hover_text(tr("Liest Scenario.bin noch einmal.")).clicked() {
-                    st.ed.reload_consists = true;
+                if ui.add_enabled(!busy, egui::Button::new(tr("Neu laden"))).on_hover_text(tr("Liest das Szenario und die installierten Fahrzeuge noch einmal.")).clicked() {
+                    st.ed.rescan_assets = true;
                 }
                 if busy {
                     ui.spinner();

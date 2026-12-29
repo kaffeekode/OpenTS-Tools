@@ -16,15 +16,16 @@ use ts_core::vehicle_swap::{self as vs, Target};
 
 impl ConsistEdit {
     pub(crate) fn new(path: PathBuf, name: String, vehicles: Vec<Vehicle>) -> Self {
+        let vehicles: Vec<SetVehicle> = vehicles.into_iter().map(SetVehicle::from).collect();
         ConsistEdit { path, saved: (name.clone(), vehicles.clone()), name, vehicles, ..Default::default() }
     }
 
     pub(crate) fn changed(&self) -> bool {
-        self.name != self.saved.0 || self.vehicles != self.saved.1
+        self.name != self.saved.0 || self.vehicles != self.saved.1 || self.set.as_ref().is_some_and(|s| s.changed())
     }
 
     /// Changes the vehicle list as one step that Ctrl+Z takes back.
-    fn change(&mut self, f: impl FnOnce(&mut Vec<Vehicle>)) {
+    pub(crate) fn change(&mut self, f: impl FnOnce(&mut Vec<SetVehicle>)) {
         let before = self.vehicles.clone();
         f(&mut self.vehicles);
         if self.vehicles != before {
@@ -32,7 +33,7 @@ impl ConsistEdit {
         }
     }
 
-    fn undo(&mut self) {
+    pub(crate) fn undo(&mut self) {
         if let Some(v) = self.undo.pop() {
             self.vehicles = v;
             self.sel.retain(|p| *p <= self.vehicles.len());
@@ -46,7 +47,7 @@ fn is_fragment(bp: &BlueprintRef) -> bool {
 }
 
 /// Moves the selected vehicles (positions from 1) one place to the left or right; returns their new positions.
-fn move_selected(v: &mut [Vehicle], sel: &BTreeSet<usize>, right: bool) -> BTreeSet<usize> {
+fn move_selected<T>(v: &mut [T], sel: &BTreeSet<usize>, right: bool) -> BTreeSet<usize> {
     let mut at: Vec<usize> = sel.iter().map(|p| p - 1).filter(|i| *i < v.len()).collect();
     if right {
         at.reverse();
@@ -126,7 +127,7 @@ impl App {
                     crate::bp_pick::button(ui, self.index.as_ref(), crate::bp_pick::Kind::Vehicle, true, &mut ed.add);
                     if ui.button(tr("Anhängen")).clicked() {
                         if let Some(b) = parse_blueprint_path(&ed.add) {
-                            ed.change(|v| v.push(Vehicle { blueprint: b, flipped: false }));
+                            ed.change(|v| v.push(Vehicle { blueprint: b, flipped: false }.into()));
                             ed.add.clear();
                         }
                     }
@@ -151,7 +152,7 @@ impl App {
                 Ok(()) => tf("{} gelöscht.", &[&ed.path.display()]),
                 Err(e) => tf("Löschen fehlgeschlagen: {}", &[&e]),
             };
-            self.load_consists();
+            self.consists_changed();
         } else if save {
             self.save_consist_edit(&mut ed);
             self.cons.edit = Some(ed);
@@ -162,15 +163,19 @@ impl App {
 
     /// Writes the open consist (with a `.bak`); on failure the changes stay. Returns whether it was written.
     pub(crate) fn save_consist_edit(&mut self, ed: &mut ConsistEdit) -> bool {
+        if ed.set.is_some() {
+            return self.save_train_set(ed);
+        }
         let serz = PathBuf::from(self.railworks.trim()).join("serz64.exe");
         let work = std::env::temp_dir().join("ts-tools-consist");
-        match save_consist(&ed.path, &serz, &work, &ed.name, &ed.vehicles) {
+        let vehicles: Vec<Vehicle> = ed.vehicles.iter().map(|v| v.vehicle.clone()).collect();
+        match save_consist(&ed.path, &serz, &work, &ed.name, &vehicles) {
             Ok(()) => {
                 self.status = tf("{} gespeichert (Sicherung .bak).", &[&ed.path.display()]);
                 ed.saved = (ed.name.clone(), ed.vehicles.clone());
                 ed.undo.clear();
                 ed.leaving = false;
-                self.load_consists();
+                self.consists_changed();
                 true
             }
             Err(e) => {
@@ -181,10 +186,13 @@ impl App {
     }
 
     /// The tiles of the consist, their menu and the replacement list for the selection.
-    fn consist_body(&mut self, ui: &mut egui::Ui, ed: &mut ConsistEdit) {
+    pub(crate) fn consist_body(&mut self, ui: &mut egui::Ui, ed: &mut ConsistEdit) {
         if ed.vehicles.is_empty() {
-            ui.label(RichText::new(tr("Leer")).color(MUTED));
-            return;
+            if ed.set.is_none() {
+                ui.label(RichText::new(tr("Leer")).color(MUTED));
+                return;
+            }
+            ui.label(RichText::new(tr("Noch leer. Unten Fahrzeuge anklicken, sie werden der Reihe nach angehängt.")).color(MUTED));
         }
         let index = self.index.clone();
         let assets = PathBuf::from(self.railworks.trim()).join("Assets");
@@ -199,6 +207,27 @@ impl App {
         let runs = group_runs(&keys, grouped, |mut r| r.any(|i| unfolded.contains(&(i + 1))));
         // Selection and "all equal ones": what a click on a replacement changes
         let selected: Vec<usize> = ed.sel.iter().copied().collect();
+        // a train set also takes new vehicles from the list: behind the last selected one, else at the end
+        let insert_at = ed.set.as_ref().filter(|s| s.insert || ed.vehicles.is_empty()).map(|_| selected.last().copied().unwrap_or(ed.vehicles.len()));
+        let adding = insert_at.map(|p| {
+            let old = p.checked_sub(1).and_then(|i| ed.vehicles.get(i)).map(|v| v.blueprint.clone()).unwrap_or_else(|| BlueprintRef { provider: String::new(), product: String::new(), id: String::new() });
+            ReplTarget {
+                key: if p == 0 { String::new() } else { normalize(&old.path()) },
+                kind: if p == 0 { VehicleKind::Unknown } else { match class_of(&old) {
+                    VehicleClass::FreightWagon | VehicleClass::PassengerCoach => VehicleKind::Wagon,
+                    VehicleClass::Tender => VehicleKind::Tender,
+                    _ => VehicleKind::Engine,
+                } },
+                name: if p == 0 { String::new() } else { self.vehicle_name(&cache, &old) },
+                same: true,
+                missing: false,
+                selected: 1,
+                new_at: None,
+                insert: Some(p),
+                scopes: vec![(WsScope::Selection, vec![Target { consist: 1, pos: p, flipped: false, old: old.clone() }])],
+                old,
+            }
+        });
         let target = selected.first().and_then(|p| ed.vehicles.get(p - 1)).filter(|v| !is_fragment(&v.blueprint)).map(|v0| {
             let key = normalize(&v0.blueprint.path());
             let of = |p: usize| Target { consist: 1, pos: p, flipped: ed.vehicles[p - 1].flipped, old: ed.vehicles[p - 1].blueprint.clone() };
@@ -221,7 +250,8 @@ impl App {
                 scopes: vec![(WsScope::Train, equal), (WsScope::Selection, selected.iter().map(|p| of(*p)).collect())],
             }
         });
-        let affected: HashSet<usize> = target.as_ref().map(|t| t.targets(t.scope(&ed.ui.ed.ws.scope, &ed.ui.ed.vehicles_sel)).iter().map(|x| x.pos).collect()).unwrap_or_default();
+        let target = adding.or(target);
+        let affected: HashSet<usize> = target.as_ref().filter(|t| t.insert.is_none()).map(|t| t.targets(t.scope(&ed.ui.ed.ws.scope, &ed.ui.ed.vehicles_sel)).iter().map(|x| x.pos).collect()).unwrap_or_default();
         let mut tiles: Vec<Tile> = runs
             .iter()
             .map(|r| {
@@ -270,7 +300,7 @@ impl App {
             let n = run.len();
             let start = if at > run.start { at - n } else { at };
             ed.change(|v| {
-                let moved: Vec<Vehicle> = v.drain(run).collect();
+                let moved: Vec<SetVehicle> = v.drain(run).collect();
                 v.splice(start..start, moved);
             });
             ed.sel = (start + 1..=start + n).collect();
@@ -317,6 +347,9 @@ impl App {
         }
         if let Some((k, m)) = click {
             select_span(&mut ed.sel, &mut ed.anchor, &order, &tiles[k].span, m);
+            if let Some(s) = ed.set.as_mut() {
+                s.insert = false;
+            }
         }
         if let Some(k) = toggle {
             if runs[k].len() > 1 {
@@ -359,13 +392,41 @@ impl App {
                 }
             }
         }
-        ui.add_space(24.0);
-        match &target {
-            Some(t) => {
-                if let Some(Act::Assign(targets, new)) = self.replacement_panel(ui, &mut ed.ui, t, true) {
-                    ed.change(|v| targets.iter().for_each(|x| v[x.pos - 1].blueprint = new.clone()));
+        if ed.set.as_ref().is_some_and(|s| !s.insert) && !ed.vehicles.is_empty() {
+            ui.add_space(12.0);
+            if ui.button(tr("+ Fahrzeug hinzufügen")).clicked() {
+                if let Some(s) = ed.set.as_mut() {
+                    s.insert = true;
                 }
             }
+        }
+        ui.add_space(24.0);
+        match &target {
+            Some(t) => match self.replacement_panel(ui, &mut ed.ui, t, true) {
+                // a train set holds vehicles only, no fragment references
+                Some(Act::Assign(_, new) | Act::Insert(_, new)) if ed.set.is_some() && ts_core::train_sets::is_fragment(&new) => {
+                    self.status = tr("Fragmente lassen sich nicht als Fahrzeug eintragen.");
+                }
+                Some(Act::Assign(targets, new)) => ed.change(|v| targets.iter().for_each(|x| v[x.pos - 1].blueprint = new.clone())),
+                Some(Act::Insert(_, new)) => {
+                    let at = t.insert.unwrap_or(ed.vehicles.len()).min(ed.vehicles.len());
+                    ed.change(|v| v.insert(at, Vehicle { blueprint: new, flipped: false }.into()));
+                    // the next one goes behind the new one
+                    ed.sel.clear();
+                    if at + 1 < ed.vehicles.len() {
+                        ed.sel.insert(at + 1);
+                    }
+                    if let Some(s) = ed.set.as_mut() {
+                        s.insert = true;
+                    }
+                }
+                Some(Act::InsertDone) => {
+                    if let Some(s) = ed.set.as_mut() {
+                        s.insert = false;
+                    }
+                }
+                _ => {}
+            },
             None => {
                 ui.label(RichText::new(tr("Wähle oben ein Fahrzeug, um es zu ersetzen.")).color(MUTED));
             }

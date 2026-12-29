@@ -60,7 +60,7 @@ pub(crate) fn numbers_checkbox(ui: &mut egui::Ui) {
     let mut keep = !RENEW_NUMBERS.load(Ordering::Relaxed);
     if ui
         .checkbox(&mut keep, tr("Wagennummern des alten Fahrzeugs übernehmen"))
-        .on_hover_text(tr("An: das neue Fahrzeug bekommt die Nummer des alten (Standard). Aus: neue Nummern vergeben – aus der Nummernliste des neuen Fahrzeugs, sonst die alte Nummer mit drei neuen Ziffern am Ende; Verweise in der Startaufstellung und in Fahrbefehlen werden mitgeändert. Im Spiel noch nicht geprüft."))
+        .on_hover_text(tr("An: das neue Fahrzeug bekommt die Nummer des alten (Standard). Aus: neue Nummern vergeben – aus der Nummernliste des neuen Fahrzeugs, sonst die alte Nummer mit drei neuen Ziffern am Ende; der Eintrag in der Startaufstellung wird mitgeändert. Fahrzeuge, die ein Fahrauftrag nennt, behalten ihre Nummer. Im Spiel noch nicht geprüft."))
         .changed()
     {
         RENEW_NUMBERS.store(!keep, Ordering::Relaxed);
@@ -324,6 +324,8 @@ impl App {
                     olds.push(t.old.clone());
                 }
             }
+            // a vehicle written again to lose its repaint is no swap to remember
+            olds.retain(|o| ts_core::assets::normalize(&o.path()) != ts_core::assets::normalize(&nv.blueprint.path()));
             for o in &olds {
                 self.swap_history.record(o, &nv.blueprint);
             }

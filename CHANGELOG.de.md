@@ -2,6 +2,13 @@
 
 ## 2026.12.29
 
+### Neu
+- Verbände unter Rollmaterial: eigene Fahrzeugfolgen mit Namen speichern und Strecken zuordnen; alle installierten Consists stehen dort von selbst zur Auswahl, beim Bearbeiten entsteht eine eigene Kopie
+- Verbände ins Szenario einsetzen: ausgewählte Fahrzeuge, ganze oder mehrere Züge ersetzen, mit Vorschau vorher/nachher; bekannte Verbände im Zug sind lila umrandet
+- Per Rechtsklick auf einen Zug oder ausgewählte Fahrzeuge im Szenario lässt sich daraus ein Zugverband speichern
+- „Durch Verband ersetzen“ schlägt oben in der Liste bis zu fünf passende Verbände vor
+- Bei der ersten Anbieterwahl lassen sich jetzt auch einzelne Pakete eines Anbieters wählen
+
 ### Verbessert
 - Wetter von Strecken und Szenarien: Die Suche versteht auch einen eingefügten Pfad (Anbieter\Produkt\Weather\Name.xml, auch Teile davon)
 
@@ -11,6 +18,13 @@
 - Die Wetterliste öffnet sich beim aktuellen Wetter
 - Beim Streckenwetter war immer der erste Eintrag der Liste vorausgewählt statt des aktuellen Wetters, und die Auswahl blieb bei der nächsten Strecke stehen
 - Ein Wetter eines Anbieters oder Produkts mit & im Namen wurde nicht erkannt und falsch geschrieben
+- Lange Meldungen nach dem Speichern wurden rechts abgeschnitten
+- Vor dem Speichern stimmte „gedreht“ bei neuen und ersetzten Fahrzeugen nicht immer
+- Nach Tauschen oder Einfügen konnte als gefahrene Lok eine gespeichert werden, die es im Zug nicht gab
+- Wurde das Fahrzeug gelöscht, hinter dem neue eingefügt werden, standen die neuen danach verdreht
+- Das Szenariomenü nannte nach Änderungen am Spielerzug manchmal das falsche Fahrzeug als Lok
+- Wird ein Fahrzeug gelöscht oder getauscht, das ein Fahrauftrag nennt, warnt das Programm jetzt vor dem Speichern und nennt die Aufträge; bei neuen Nummern behalten solche Fahrzeuge ihre
+- Die Wahl des Grundfahrzeugs bei einem lackierten Fahrzeug (Reskin) entfernt jetzt die Lackierung
 
 ## 2026.12.26.2
 

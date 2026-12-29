@@ -576,7 +576,7 @@ fn resolve_reskins(cache: &mut VehicleCache, index: &AssetIndex, paths: &Paths, 
 }
 
 /// The bytes of an installed blueprint (loose or from its archive), with its relative path.
-fn read_one(index: &AssetIndex, bp: &BlueprintRef) -> Option<(String, bool, Vec<u8>)> {
+pub(crate) fn read_one(index: &AssetIndex, bp: &BlueprintRef) -> Option<(String, bool, Vec<u8>)> {
     for p in crate::compiled_alternatives(&bp.path()).into_iter().rev() {
         match index.locate(&p) {
             Some(Location::Loose(f)) => return Some((p.clone(), false, std::fs::read(f).ok()?)),

@@ -798,6 +798,13 @@ pub(crate) fn player_service_key(xml: &str, consist: usize) -> Option<String> {
     let (a, b) = consist_span(xml, consist)?;
     let (driver, _) = element(&xml[a..b], "cDriver", 0)?;
     element(driver, "PlayerDriver", 0).filter(|(t, _)| t.trim() == "1")?;
+    service_key(xml, consist)
+}
+
+/// [`player_service_key`] of any train with a driver.
+pub(crate) fn service_key(xml: &str, consist: usize) -> Option<String> {
+    let (a, b) = consist_span(xml, consist)?;
+    let (driver, _) = element(&xml[a..b], "cDriver", 0)?;
     let (service, _) = element(driver, "ServiceName", 0)?;
     let (key, _) = element(service, "Key", 0)?;
     Some(key.trim().to_string()).filter(|k| !k.is_empty())
@@ -1166,12 +1173,17 @@ pub enum PlayerRefusal {
 /// `ScenarioProperties.xml`, `DriverEngineIndex`, timetables and orders stay as they are).
 /// Returns the new XML and the consists that were the player's before.
 pub fn set_player_consist(xml: &str, consist: usize) -> std::result::Result<(String, Vec<usize>), PlayerRefusal> {
+    player_consist(xml, consist, true)
+}
+
+/// [`set_player_consist`]; without `need_engine` the caller checks for the locomotive once all changes are written.
+pub(crate) fn player_consist(xml: &str, consist: usize, need_engine: bool) -> std::result::Result<(String, Vec<usize>), PlayerRefusal> {
     let list = parse_scenario_consists(xml);
     let target = list.iter().find(|c| c.index == consist).ok_or(PlayerRefusal::NoConsist)?;
     if !target.has_driver {
         return Err(PlayerRefusal::NoDriver);
     }
-    if !target.vehicles.iter().any(|v| v.kind == VehicleKind::Engine) {
+    if need_engine && !target.vehicles.iter().any(|v| v.kind == VehicleKind::Engine) {
         return Err(PlayerRefusal::NoEngine);
     }
     let previous: Vec<usize> = list.iter().filter(|c| c.is_player && c.index != consist).map(|c| c.index).collect();
@@ -1476,6 +1488,12 @@ pub fn apply_marks_with(xml: &str, edits: &[(usize, usize, crate::swap_plan::Edi
     let touched: std::collections::BTreeSet<usize> = inserts.iter().map(|x| x.0).chain(deletes.iter().map(|x| x.0)).collect();
     // the trains whose driver lists the number of every vehicle: the list is written anew at the end
     let listed: Vec<usize> = touched.into_iter().filter(|c| driver_numbers(xml, *c).is_some()).collect();
+    // trains that get their only locomotive by an insert, without one of the new ones being chosen to drive
+    let first_engine: std::collections::BTreeSet<usize> = inserts
+        .iter()
+        .map(|x| x.0)
+        .filter(|c| crate::vehicle_swap::engine_positions(&out, *c).is_empty() && !inserts.iter().any(|x| x.0 == *c && x.2.drive_new.is_some()))
+        .collect();
     let mut rnd = crate::vehicle_swap::random_source();
     let mut order = inserts.clone();
     order.sort_by_key(|x| std::cmp::Reverse((x.0, x.1)));
@@ -1488,6 +1506,10 @@ pub fn apply_marks_with(xml: &str, edits: &[(usize, usize, crate::swap_plan::Edi
             // what is inserted in front of it later keeps the index on it
             if edit.flip_new.contains(&j) {
                 out = flip_vehicle(&out, c, p + 1).ok_or(refused)?;
+            }
+            // nothing to change (already so, or no cargo) is no error
+            if let Some(x) = edit.load_new.get(&j).and_then(|&on| set_vehicle_loaded(&out, c, p + 1, on)) {
+                out = x;
             }
             if edit.drive_new == Some(j) {
                 match set_driven_engine(&out, c, p + 1) {
@@ -1507,6 +1529,14 @@ pub fn apply_marks_with(xml: &str, edits: &[(usize, usize, crate::swap_plan::Edi
         // what was inserted in front of the vehicle has moved it back
         let now = p + inserts.iter().filter(|x| x.0 == *c && x.1 < *p).map(|x| x.2.copies + x.2.add.len()).sum::<usize>();
         out = delete_vehicle(&out, *c, now, Some(bp)).map_err(|why| MarkRefusal { consist: *c, pos: *p, why: Some(why) })?.0;
+    }
+    for c in first_engine {
+        let (a, b) = consist_span(&out, c).ok_or(MarkRefusal { consist: c, pos: 1, why: None })?;
+        if let Some((s, e)) = tag_text(&out[a..b], "DriverEngineIndex") {
+            if !crate::vehicle_swap::engine_positions(&out, c).is_empty() {
+                out.replace_range(a + s..a + e, "0");
+            }
+        }
     }
     for c in listed {
         out = write_driver_numbers(&out, c).ok_or(MarkRefusal { consist: c, pos: 1, why: None })?;

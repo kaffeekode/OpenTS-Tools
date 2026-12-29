@@ -18,7 +18,9 @@ use std::path::Path;
 use crate::assets::normalize;
 use crate::error::Result;
 use crate::route::BlueprintRef;
-use crate::scenario_consists::{self as scc, ScenarioConsist};
+use crate::scenario_consists::{self as scc, ScenarioConsist, VehicleKind};
+use crate::set_replace::{self, AffectedOrders};
+use crate::swap_plan::{Origin, PendingSwaps};
 use crate::vehicle_swap::{self as vs, NewVehicle, SwapOutcome, Target};
 
 /// One rule: every vehicle using `old` becomes `new`.
@@ -152,6 +154,8 @@ pub struct PreviewRow {
     pub consists: usize,
     /// Why the scenario could not be read.
     pub error: Option<String>,
+    /// Driver instructions the swaps would break, with the trains of the scenario to name them.
+    pub orders: Option<(AffectedOrders, Vec<ScenarioConsist>)>,
 }
 
 impl PreviewRow {
@@ -160,19 +164,34 @@ impl PreviewRow {
     }
 }
 
-/// Counts what `rules` would swap in each of the scenario `folders` (read only; loose or inside an `.ap`).
-pub fn preview(route_dir: &Path, folders: &[String], serz: &Path, work: &Path, rules: &[Rule]) -> Vec<PreviewRow> {
+/// The driver instructions the rules would break in the scenario text `xml` (see [`set_replace::broken_orders`]).
+/// `kinds` = what the new vehicle of each rule is (same order).
+pub fn broken_orders(xml: &str, rules: &[Rule], kinds: &[VehicleKind]) -> Option<AffectedOrders> {
+    let consists = scc::parse_scenario_consists(xml);
+    let mut marks = PendingSwaps::default();
+    for ((targets, r), kind) in rule_targets(&consists, rules).into_iter().zip(rules).zip(kinds) {
+        marks.know(&r.new, *kind);
+        marks.assign(&targets, &r.new, Origin::Manual);
+    }
+    set_replace::broken_orders(&marks, xml)
+}
+
+/// Counts what `rules` would swap in each of the scenario `folders` (read only; loose or inside an `.ap`) and which
+/// driver instructions that breaks; `kinds` = what the new vehicle of each rule is (same order).
+pub fn preview(route_dir: &Path, folders: &[String], serz: &Path, work: &Path, rules: &[Rule], kinds: &[VehicleKind]) -> Vec<PreviewRow> {
     folders
         .iter()
         .map(|f| {
             let loose = route_dir.join("Scenarios").join(f).join("Scenario.bin").is_file();
-            match scc::read_scenario_consists(route_dir, f, serz, &work.join(f)) {
-                Ok(consists) => {
+            match scc::read_scenario_xml(route_dir, f, serz, &work.join(f)) {
+                Ok(xml) => {
+                    let consists = scc::parse_scenario_consists(&xml);
                     let t = rule_targets(&consists, rules);
                     let all: Vec<Target> = t.iter().flatten().cloned().collect();
-                    PreviewRow { folder: f.clone(), loose, per_rule: t.iter().map(Vec::len).collect(), consists: vs::consist_count(&all), error: None }
+                    let orders = broken_orders(&xml, rules, kinds);
+                    PreviewRow { folder: f.clone(), loose, per_rule: t.iter().map(Vec::len).collect(), consists: vs::consist_count(&all), error: None, orders: orders.map(|o| (o, consists)) }
                 }
-                Err(e) => PreviewRow { folder: f.clone(), loose, per_rule: vec![0; rules.len()], consists: 0, error: Some(e.to_string()) },
+                Err(e) => PreviewRow { folder: f.clone(), loose, per_rule: vec![0; rules.len()], consists: 0, error: Some(e.to_string()), orders: None },
             }
         })
         .collect()
@@ -192,7 +211,7 @@ pub fn apply_in(route_dir: &Path, folder: &str, serz: &Path, work: &Path, rules:
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::scenario_consists::{ScenarioVehicle, VehicleKind};
+    use crate::scenario_consists::ScenarioVehicle;
 
     fn bp(p: &str, q: &str, id: &str) -> BlueprintRef {
         BlueprintRef { provider: p.into(), product: q.into(), id: id.into() }

@@ -16,7 +16,7 @@
 use super::*;
 use crate::i18n::{tf, tr};
 use crate::scenario_list_view::{parse_bp, ScenUi};
-use crate::scenario_workspace::{elided, full_path, open_blueprint_folder, quiet, readable_name, scroll_into_view, step_index, Act, ReplTarget, WsScope, GAP};
+use crate::scenario_workspace::{elided, full_path, open_blueprint_folder, quiet, readable_name, repainted, scroll_into_view, step_index, Act, ReplTarget, WsScope, GAP};
 use crate::theme::*;
 use crate::vehicle_store::{checklist, effective_providers, room_below, Checklist, ProviderMode};
 use eframe::egui::{pos2, vec2, Align, Layout, Margin, Rect, Sense};
@@ -56,6 +56,8 @@ fn split_width(avail: f32) -> (f32, Option<f32>) {
 enum Row {
     /// The blueprint path typed into the search field.
     Path,
+    /// The vehicle itself without its repaint.
+    Plain,
     /// Index into the vehicle cache; `true` = the recommended one.
     Vehicle(usize, bool),
     /// Head of the other classes with their count.
@@ -64,7 +66,7 @@ enum Row {
 }
 
 /// What the rows were made for: target, search, generation of the offered cache, recent count, history generation, other classes shown.
-type RowsKey = (String, String, u64, usize, u64, bool, bool);
+type RowsKey = (String, String, u64, usize, u64, bool, bool, bool);
 
 /// State of the replacement list.
 #[derive(Default)]
@@ -76,8 +78,8 @@ pub(crate) struct Library {
     /// Candidates of the same class for the search.
     matching: usize,
     rows_key: Option<RowsKey>,
-    /// Providers ticked in the first-run choice (lower case); `None` until it starts with the route's own.
-    first_ticks: Option<BTreeSet<String>>,
+    /// Providers and packages ticked in the first-run choice; `None` until it starts with the route's own.
+    first_ticks: Option<Checklist>,
     /// Providers added for this scenario only (setting "Vorlage verwenden" or "Nichts vorauswählen"), and whether
     /// their checklist is shown in place of the list.
     pub extra: Checklist,
@@ -119,6 +121,12 @@ fn provider_link(mode: ProviderMode) -> String {
         ProviderMode::Template => tr("Anbieter zusätzlich für dieses Szenario"),
         ProviderMode::Empty => tr("Anbieter für dieses Szenario"),
     }
+}
+
+/// Whether every word of the search is in the path or the name, as the candidate list matches (`vc::suggest`).
+fn search_matches(query: &str, bp: &BlueprintRef, name: &str) -> bool {
+    let (path, name) = (normalize(&bp.path()), name.to_lowercase());
+    query.split_whitespace().map(str::to_lowercase).all(|w| path.contains(&w) || name.contains(&w))
 }
 
 /// A full blueprint path in the search field (`Provider\Product\…\name.xml`), else `None`.
@@ -195,18 +203,21 @@ impl App {
         egui::Frame::new().inner_margin(Margin { left: 16, right: 16, top: 16, bottom: 12 }).show(ui, |ui| {
             ui.horizontal(|ui| {
                 let n = t.targets(scope).len();
-                let title = if let Some(p) = t.insert {
+                // an empty train set: nothing to go behind
+                let title = if t.insert == Some(0) {
+                    tr("Neues Fahrzeug")
+                } else if let Some(p) = t.insert {
                     tf("Neues Fahrzeug hinter Nr. {}", &[&p])
                 } else if t.same { tf("Ersatz für {} × {}", &[&n, &t.name]) } else { tf("Ersatz für {} Fahrzeuge", &[&n]) };
                 let class = crate::vehicle_store::want_label(want);
-                let sub = if t.missing { tf("{} · nicht installiert", &[&class]) } else { format!("{class} · {}", t.old.provider) };
+                let sub = if t.missing { tf("{} · nicht installiert", &[&class]) } else if t.old.provider.is_empty() { class } else { format!("{class} · {}", t.old.provider) };
                 let room = ui.available_width();
                 ui.allocate_ui_with_layout(vec2(room, 40.0), Layout::top_down(Align::Min), |ui| {
                     ui.spacing_mut().item_spacing.y = 2.0;
                     ui.add(egui::Label::new(RichText::new(title).size(15.0).strong().color(STRONG)).truncate()).on_hover_text(full_path(&t.old));
                     ui.add(egui::Label::new(RichText::new(sub).size(12.0).color(MUTED)).truncate());
                 });
-                if t.insert.is_some() {
+                if t.insert.is_some_and(|p| p > 0) {
                     ui.with_layout(Layout::right_to_left(Align::Min), |ui| {
                         if ui.button(tr("Fertig")).clicked() {
                             done = true;
@@ -296,8 +307,12 @@ impl App {
     fn candidates(&mut self, ui: &mut egui::Ui, st: &mut ScenUi, t: &ReplTarget, scope: WsScope, want: vc::Want, source: vc::ClassSource, can_mark: bool, cache: &vc::VehicleCache, offered_gen: u64, provider_link: &str) -> Option<Act> {
         let usage = self.usage();
         let keys = st.ed.ws.keys;
+        // the list never names the vehicle itself; of a repainted one it is a choice of its own
+        let own: Vec<_> = t.targets(scope).iter().filter(|x| normalize(&x.old.path()) == t.key).cloned().collect();
+        let painted = if t.insert.is_none() && t.new_at.is_none() && !t.missing { repainted(&st.ed.extras, &own).len() } else { 0 };
+        let plain = painted > 0 && search_matches(&st.ed.ws.lib.query, &t.old, &t.name);
         let lib = &mut st.ed.ws.lib;
-        let key: RowsKey = (t.key.clone(), lib.query.clone(), offered_gen, self.recent_vehicles.len(), self.swap_history_gen, lib.same_only, t.insert.is_some());
+        let key: RowsKey = (t.key.clone(), lib.query.clone(), offered_gen, self.recent_vehicles.len(), self.swap_history_gen, lib.same_only, t.insert.is_some(), plain);
         if lib.rows_key.as_ref() != Some(&key) {
             let (main, others) = vc::suggest(cache, &t.old, want, &lib.query, None, &usage);
             let best = if lib.query.trim().is_empty() { vc::best_replacement(cache, &t.old, want, source, &usage).map(|(i, _)| i) } else { None };
@@ -306,6 +321,10 @@ impl App {
                 rows.push(Row::Path);
             } else if main.is_empty() {
                 rows.push(Row::Empty);
+            }
+            if plain {
+                rows.retain(|r| !matches!(r, Row::Empty));
+                rows.push(Row::Plain);
             }
             // "one more of these" is the common case: the vehicle itself is offered first
             if t.insert.is_some() && lib.query.trim().is_empty() {
@@ -348,7 +367,7 @@ impl App {
         }
         if moved {
             lib.by_keys = true;
-            let can: Vec<bool> = rows.iter().map(|r| matches!(r, Row::Path | Row::Vehicle(..))).collect();
+            let can: Vec<bool> = rows.iter().map(|r| matches!(r, Row::Path | Row::Plain | Row::Vehicle(..))).collect();
             lib.hl = step_index(&can, lib.hl, keys.cand_step);
         }
         let hl = lib.hl.filter(|_| searching);
@@ -371,6 +390,7 @@ impl App {
         let mut act = None;
         let row_bp = |r: &Row| match *r {
             Row::Path => typed.clone(),
+            Row::Plain => Some(t.old.clone()),
             Row::Vehicle(i, _) => Some(cache.vehicle(i).blueprint.clone()),
             _ => None,
         };
@@ -416,6 +436,18 @@ impl App {
                                 act = Some(Act::Assign(targets.clone(), bp.clone()));
                             }
                         }
+                        Row::Plain => {
+                            let r = ui.interact(rect, ui.scope_id().with("ws_cand_plain"), Sense::click());
+                            let on = current.as_deref() == Some(t.key.as_str());
+                            candidate_row(ui, rect, &r, &tf("{} – ohne Lackierung (lackiert: {})", &[&t.name, &painted]), &t.old.provider, false, on, lit, line);
+                            if r.hovered() {
+                                hovered_bp = Some(t.old.clone());
+                            }
+                            let r = r.on_hover_text(tr("Dasselbe Fahrzeug, aber ohne die bisherige Lackierung (Reskin)."));
+                            if r.clicked() && can_mark {
+                                act = Some(Act::Assign(targets.clone(), t.old.clone()));
+                            }
+                        }
                         Row::Vehicle(i, rec) => {
                             let v = cache.vehicle(i);
                             let r = ui.interact(rect, ui.scope_id().with(("ws_cand", i)), Sense::click());
@@ -447,7 +479,7 @@ impl App {
                                         }
                                     });
                                 }
-                                if ui.button(tr("Als Tauschregel speichern")).on_hover_text(tr("Merkt „bisher → neu“ in der Regeldatei neben dem Programm; die Regeln lassen sich später auf dieses oder mehrere angekreuzte Szenarien anwenden.")).clicked() {
+                                if !t.old.provider.is_empty() && ui.button(tr("Als Tauschregel speichern")).on_hover_text(tr("Merkt „bisher → neu“ in der Regeldatei neben dem Programm; die Regeln lassen sich später auf dieses oder mehrere angekreuzte Szenarien anwenden.")).clicked() {
                                     let preset = crate::scenario_swap_rules::load_presets().0.first().map(|p| p.name.clone()).filter(|n| !n.is_empty()).unwrap_or_else(|| tr("Meine Tauschregeln"));
                                     rule_note = Some(crate::scenario_swap_rules::add_rules(&preset, vec![ts_core::swap_rules::Rule { old: t.old.clone(), new: v.blueprint.clone() }]));
                                     ui.close();
@@ -475,13 +507,16 @@ impl App {
         act
     }
 
-    /// First use: no provider chosen yet (or, with a `mode` other than "all", none offered for this scenario). Every
-    /// provider with vehicle folders, the route's own (those of the rolling stock it uses) first and, except with
-    /// "Nichts vorauswählen", ticked; "Anbieter laden" stays visible under the scrolling list. With a `mode` other than
-    /// "all" the picks count for this scenario only and only those not read yet are loaded.
+    /// First use: no provider chosen yet (or, with a `mode` other than "all", none offered for this scenario). The same
+    /// checklist with packages as everywhere else; on a route its providers come first and, except with "Nichts
+    /// vorauswählen", are ticked. "Anbieter laden" stays visible under the scrolling list. With a `mode` other than "all"
+    /// the picks count for this scenario only and only those not read yet are loaded.
     fn first_run(&self, ui: &mut egui::Ui, st: &mut ScenUi, mode: ProviderMode) {
         ui.spacing_mut().item_spacing.y = 6.0;
-        ui.add(egui::Label::new(tr("Wähle die Anbieter, aus denen Ersatz kommen soll. Empfohlen: die Anbieter dieser Strecke.")).wrap());
+        // consists and train sets belong to no route
+        let on_route = self.tab != Tab::Consists;
+        let intro = if on_route { tr("Wähle die Anbieter, aus denen Ersatz kommen soll. Empfohlen: die Anbieter dieser Strecke.") } else { tr("Wähle die Anbieter, deren Fahrzeuge du nutzen willst") };
+        ui.add(egui::Label::new(intro).wrap());
         let Some(entries) = self.provider_entries() else {
             ui.horizontal(|ui| {
                 ui.add(egui::Spinner::new().size(16.0));
@@ -489,45 +524,37 @@ impl App {
             });
             return;
         };
-        // the route's providers come first; without a route (consist editor) none is preferred
-        if self.derived.is_none() && self.checking {
+        // the route's providers come first
+        if on_route && self.derived.is_none() && self.checking {
             ui.horizontal(|ui| {
                 ui.add(egui::Spinner::new().size(16.0));
                 ui.label(RichText::new(tr("Prüfung läuft")).color(MUTED));
             });
             return;
         }
-        let own: BTreeSet<String> = self.derived.iter().flat_map(|d| d.stock.iter()).filter_map(|p| p.split(['\\', '/']).next()).map(str::to_lowercase).filter(|p| entries.iter().any(|e| e.provider.to_lowercase() == *p)).collect();
-        if own.is_empty() {
+        let stock = self.derived.iter().filter(|_| on_route).flat_map(|d| d.stock.iter());
+        let own: BTreeSet<String> = stock.filter_map(|p| p.split(['\\', '/']).next()).map(str::to_lowercase).filter(|p| entries.iter().any(|e| e.provider.to_lowercase() == *p)).collect();
+        if on_route && own.is_empty() {
             ui.label(RichText::new(tr("Für diese Strecke ist kein Anbieter mit Fahrzeugen installiert.")).color(MUTED));
         }
-        let lib = &mut st.ed.ws.lib;
-        let ticks = lib.first_ticks.get_or_insert_with(|| if mode == ProviderMode::Empty { BTreeSet::new() } else { own.clone() });
-        let mut list: Vec<&ts_core::vehicle_cache::ProviderEntry> = entries.iter().collect();
+        let mut list = entries.to_vec();
         list.sort_by_cached_key(|e| (!own.contains(&e.provider.to_lowercase()), e.provider.to_lowercase()));
-        egui::ScrollArea::vertical().id_salt("ws_first_run").max_height(room_below(ui, 130.0)).auto_shrink([false, true]).show(ui, |ui| {
-            for e in list {
-                let k = e.provider.to_lowercase();
-                let mut on = ticks.contains(&k);
-                ui.horizontal(|ui| {
-                    if ui.checkbox(&mut on, &e.provider).changed() {
-                        if on {
-                            ticks.insert(k.clone());
-                        } else {
-                            ticks.remove(&k);
-                        }
-                    }
-                    if own.contains(&k) {
-                        ui.label(RichText::new(tr("auf dieser Strecke")).color(MUTED).size(12.5));
-                    }
-                    ui.label(RichText::new(tf("{} Dateien", &[&e.files()])).color(MUTED).size(12.5));
-                });
+        let cached = self.cached_counts();
+        let lib = &mut st.ed.ws.lib;
+        let ticks = lib.first_ticks.get_or_insert_with(|| {
+            let mut c = Checklist::default();
+            if mode != ProviderMode::Empty {
+                c.add(&list.iter().filter(|e| own.contains(&e.provider.to_lowercase())).map(|e| e.provider.clone()).collect::<Vec<_>>());
             }
+            c
         });
-        let picked: Vec<String> = entries.iter().filter(|e| ticks.contains(&e.provider.to_lowercase())).map(|e| e.provider.clone()).collect();
+        let height = room_below(ui, 130.0);
+        checklist(ui, "ws_first_run", &list, ticks, &cached, &BTreeSet::new(), &own, height);
+        let picked = ticks.selection();
+        let providers = picked.iter().map(|p| p.split('\\').next().unwrap_or(p).to_lowercase()).collect::<BTreeSet<_>>().len();
         let running = self.vehicle_scan_progress().is_some();
         ui.add_space(GAP);
-        let b = egui::Button::new(RichText::new(tf("Anbieter laden ({})", &[&picked.len()])).color(egui::Color32::WHITE).strong()).fill(PRIMARY).min_size(vec2(0.0, 32.0));
+        let b = egui::Button::new(RichText::new(tf("Anbieter laden ({})", &[&providers])).color(egui::Color32::WHITE).strong()).fill(PRIMARY).min_size(vec2(0.0, 32.0));
         let hover = if mode == ProviderMode::All { tr("Liest die Fahrzeuge dieser Anbieter im Hintergrund ein und merkt sie sich in vehicle_cache.txt neben dem Programm.") } else { tr("Bietet diese Anbieter für dieses Szenario an; noch nicht eingelesene werden im Hintergrund eingelesen und in vehicle_cache.txt neben dem Programm gemerkt.") };
         if ui.add_enabled(!picked.is_empty() && !running, b).on_hover_text(hover).clicked() {
             if mode == ProviderMode::All {
@@ -561,7 +588,7 @@ impl App {
         };
         let locked: BTreeSet<String> = effective_providers(mode, template, &[]).unwrap_or_default().iter().map(|x| x.to_lowercase()).collect();
         let height = room_below(ui, 100.0);
-        checklist(ui, "ws_extra_providers", &list, &mut lib.extra, &self.cached_counts(), &locked, height);
+        checklist(ui, "ws_extra_providers", &list, &mut lib.extra, &self.cached_counts(), &locked, &BTreeSet::new(), height);
         if quiet(ui, &tr("Schließen")).clicked() {
             lib.extra_open = false;
         }
@@ -626,6 +653,14 @@ fn candidate_row(ui: &egui::Ui, rect: Rect, r: &egui::Response, name: &str, prov
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn the_search_keeps_the_vehicle_itself_by_its_name() {
+        let bp = typed_path("Prov\\Prod\\RailVehicles\\Coach\\muster.xml").unwrap();
+        for (query, want) in [("", true), ("example coach", true), ("muster", true), ("other", false)] {
+            assert_eq!(search_matches(query, &bp, "Example Coach"), want, "{query}");
+        }
+    }
 
     #[test]
     fn a_typed_blueprint_path_is_recognised() {

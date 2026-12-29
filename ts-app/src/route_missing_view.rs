@@ -15,8 +15,9 @@ use crate::scenario_workspace::{Act, ReplTarget, WsScope};
 use crate::theme::{self, *};
 use eframe::egui::{vec2, Sense};
 use std::collections::{BTreeSet, HashMap};
-use std::sync::atomic::Ordering;
+use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use ts_core::assets::normalize;
+use ts_core::scenario_consists::VehicleKind;
 use ts_core::route_missing::{self as rm, Candidate, RouteMissing, ScenarioInput, ScenarioPreview, Status};
 use ts_core::swap_rules::{self as rules, Rule};
 use ts_core::vehicle_cache::{self as vc, Certainty, ClassSource, Progress, Reason, Want};
@@ -33,6 +34,27 @@ struct Suggestion {
     proposal: Option<Candidate>,
     candidates: Vec<Candidate>,
 }
+
+/// Per scenario the warning about driver instructions the planned write would break, or that they could not be read.
+type Warnings = Vec<(String, String)>;
+
+/// The look at the driver instructions for one plan.
+struct OrderCheck {
+    plan: Vec<ScenarioPreview>,
+    slot: Option<Slot<Warnings>>,
+    found: Option<Warnings>,
+    /// Set when the check is no longer wanted.
+    cancel: Arc<AtomicBool>,
+}
+
+impl Drop for OrderCheck {
+    fn drop(&mut self) {
+        self.cancel.store(true, Ordering::Relaxed);
+    }
+}
+
+/// Numbers the work folders of the order checks: two of them may run at the same time.
+static ORDER_CHECKS: AtomicUsize = AtomicUsize::new(0);
 
 /// A running write.
 struct WriteJob {
@@ -68,6 +90,7 @@ pub(crate) struct RouteMissingUi {
     name_mass: bool,
     /// The preview the user confirmed; any change of the preview takes the confirmation back.
     confirmed: Option<Vec<ScenarioPreview>>,
+    orders: Option<OrderCheck>,
     job: Option<WriteJob>,
     results: Option<RunResult>,
 }
@@ -89,6 +112,7 @@ impl Default for RouteMissingUi {
             keep_flip: true,
             name_mass: true,
             confirmed: None,
+            orders: None,
             job: None,
             results: None,
         }
@@ -224,6 +248,7 @@ impl App {
         let Some(r) = poll_slot(ui, &mut Some(job.slot.clone())) else { return };
         let Some(job) = st.job.take() else { return };
         st.confirmed = None;
+        st.orders = None;
         let (res, news) = match r {
             Ok(x) => x,
             Err(e) => (job.folders.iter().map(|f| (f.clone(), SwapOutcome::Failed(e.clone()))).collect(), Vec::new()),
@@ -556,6 +581,17 @@ impl App {
             st.confirmed = None;
             return;
         }
+        let Some(warnings) = self.route_orders(ui, st, &plan) else {
+            ui.horizontal(|ui| {
+                ui.spinner();
+                ui.label(RichText::new(tr("Fahraufträge werden geprüft …")).color(MUTED).size(12.5));
+            });
+            st.confirmed = None;
+            return;
+        };
+        for (folder, warning) in &warnings {
+            ui.colored_label(WARN, format!("{}: {warning}", self.scenario_name(folder)));
+        }
         let mut ok = st.confirmed.as_ref() == Some(&plan);
         if ui.checkbox(&mut ok, tr("Vorschau geprüft – jetzt schreiben lassen")).changed() || !ok {
             st.confirmed = ok.then(|| plan.clone());
@@ -563,6 +599,53 @@ impl App {
         if ui.add_enabled(ok, egui::Button::new(RichText::new(tf("In {} Szenarien schreiben", &[&writes.len()])).color(Color32::WHITE).strong()).fill(PRIMARY)).clicked() {
             self.start_route_write(st, plan);
         }
+    }
+
+    /// The warnings about driver instructions for the scenarios `plan` writes, read on a thread; `None` while it runs.
+    fn route_orders(&self, ui: &egui::Ui, st: &mut RouteMissingUi, plan: &[ScenarioPreview]) -> Option<Warnings> {
+        if st.orders.as_ref().is_none_or(|c| c.plan != plan) {
+            let rw = PathBuf::from(self.railworks.trim());
+            let (route_dir, index, todo) = (self.route_dir(), self.index.clone(), plan.to_vec());
+            let old_kinds: HashMap<String, VehicleKind> = st.rows.iter().map(|r| (normalize(&r.blueprint.path()), r.kind)).collect();
+            let cancel = Arc::new(AtomicBool::new(false));
+            let stop = cancel.clone();
+            let slot = spawn_slot(move || {
+                let work = std::env::temp_dir().join(format!("ts-tools-route-orders-{}-{}", std::process::id(), ORDER_CHECKS.fetch_add(1, Ordering::Relaxed)));
+                let (serz, assets) = (rw.join("serz64.exe"), rw.join("Assets"));
+                let wanted = rm::new_blueprints(&todo);
+                let kinds: HashMap<String, VehicleKind> = wanted.iter().map(|b| (normalize(&b.path()), NewVehicle::read(b, false, index.as_deref(), &assets, &serz, &work.join("bp")).info.and_then(|i| i.kind).unwrap_or_default())).collect();
+                let kind = |m: &HashMap<String, VehicleKind>, b: &BlueprintRef| m.get(&normalize(&b.path())).copied().unwrap_or_default();
+                let mut found = Warnings::new();
+                for p in todo.iter().filter(|p| p.status == Status::Write) {
+                    if stop.load(Ordering::Relaxed) {
+                        break;
+                    }
+                    // swaps that keep the kind of vehicle break nothing
+                    if p.swaps.iter().all(|(r, _)| kind(&old_kinds, &r.old) != VehicleKind::Unknown && kind(&old_kinds, &r.old) == kind(&kinds, &r.new)) {
+                        continue;
+                    }
+                    match ts_core::scenario_consists::read_scenario_xml(&route_dir, &p.folder, &serz, &work.join(&p.folder)) {
+                        Ok(xml) => {
+                            let swaps: Vec<Rule> = p.swaps.iter().map(|(r, _)| r.clone()).collect();
+                            let new: Vec<_> = swaps.iter().map(|r| kind(&kinds, &r.new)).collect();
+                            if let Some(lost) = rules::broken_orders(&xml, &swaps, &new) {
+                                found.push((p.folder.clone(), crate::scenario_pending::orders_warning(&lost, &ts_core::scenario_consists::parse_scenario_consists(&xml))));
+                            }
+                        }
+                        Err(e) => found.push((p.folder.clone(), tf("⚠ Fahraufträge nicht prüfbar: {}", &[&e]))),
+                    }
+                }
+                let _ = std::fs::remove_dir_all(&work);
+                Ok(found)
+            });
+            st.orders = Some(OrderCheck { plan: plan.to_vec(), slot: Some(slot), found: None, cancel });
+        }
+        let check = st.orders.as_mut()?;
+        if let Some(r) = poll_slot(ui, &mut check.slot) {
+            // the thread itself failed: every scenario to write goes unchecked
+            check.found = Some(r.unwrap_or_else(|e| plan.iter().filter(|p| p.status == Status::Write).map(|p| (p.folder.clone(), tf("⚠ Fahraufträge nicht prüfbar: {}", &[&e]))).collect()));
+        }
+        check.found.clone()
     }
 
     /// Starts the write of the scenarios marked to write in `plan` on a thread.

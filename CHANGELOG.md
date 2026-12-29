@@ -2,6 +2,13 @@
 
 ## 2026.12.29
 
+### New
+- Train sets under Rolling stock: save your own vehicle sequences with a name and assign routes; all installed consists are listed there by themselves, editing one makes your own copy
+- Put a train set into a scenario: replace selected vehicles, a whole train or several trains, with a before/after preview; sets standing in a train get a violet frame
+- Right-click a train or selected vehicles in a scenario to save them as a train set
+- "Replace with a train set" suggests up to five fitting train sets at the top of the list
+- The first choice of providers now lets you pick single packages of a provider
+
 ### Improved
 - Weather of routes and scenarios: the search also understands a pasted path (Provider\Product\Weather\Name.xml, also partial)
 
@@ -11,6 +18,13 @@
 - The weather list opens at the current weather
 - The route weather always preselected the first entry of the list instead of the current weather, and the selection carried over to the next route
 - A weather of a provider or product with & in its name was not recognised and was written incorrectly
+- Long messages after saving were cut off on the right
+- Before saving, “turned” was not always right for new and replaced vehicles
+- After swapping or inserting, the saved driven locomotive could be one the train did not have
+- Deleting the vehicle new ones are inserted behind left the new ones turned the wrong way
+- After changes to the player's train the scenario menu sometimes named the wrong vehicle as locomotive
+- Deleting or swapping a vehicle that a driver instruction names now warns before saving and lists the affected orders; with new numbers, such vehicles keep theirs
+- Choosing a repainted vehicle's base vehicle now removes the repaint
 
 ## 2026.12.26.2
 

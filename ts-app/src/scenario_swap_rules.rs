@@ -319,7 +319,12 @@ impl App {
                 d.results = None;
                 d.confirmed = false;
                 d.preview_rules = chosen.clone();
-                d.preview_job = Some(spawn_slot(move || Ok(rules::preview(&r, &fl, &serz, &std::env::temp_dir().join("ts-tools-rules-preview"), &ru))));
+                let (index, assets) = (self.index.clone(), PathBuf::from(self.railworks.trim()).join("Assets"));
+                d.preview_job = Some(spawn_slot(move || {
+                    let work = std::env::temp_dir().join("ts-tools-rules-preview");
+                    let kinds: Vec<_> = ru.iter().map(|x| NewVehicle::read(&x.new, false, index.as_deref(), &assets, &serz, &work.join("bp")).info.and_then(|i| i.kind).unwrap_or_default()).collect();
+                    Ok(rules::preview(&r, &fl, &serz, &work, &ru, &kinds))
+                }));
             }
             if busy {
                 ui.spinner();
@@ -351,6 +356,12 @@ impl App {
                 });
                 ui.add_space(4.0);
                 ui.label(RichText::new(tf("Insgesamt {} Fahrzeuge in {} Szenarien. Jedes Szenario bekommt beim ersten Schreiben eine .bak.", &[&total, &writable.len()])).strong());
+                for r in &writable {
+                    if let Some((lost, trains)) = &r.orders {
+                        let name = self.scenarios.iter().find(|s| s.folder == r.folder).map(|s| s.name.clone()).unwrap_or_else(|| r.folder.clone());
+                        ui.colored_label(WARN, format!("{name}: {}", crate::scenario_pending::orders_warning(lost, trains)));
+                    }
+                }
                 ui.checkbox(&mut d.confirmed, tr("Vorschau geprüft – jetzt schreiben lassen"));
                 if marks {
                     ui.colored_label(WARN, tr("Die Tauschregeln schreiben sofort: erst speichern oder verwerfen."));

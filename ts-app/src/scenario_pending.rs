@@ -17,7 +17,9 @@ use ts_core::route::BlueprintRef;
 use ts_core::scenario_consists::ScenarioConsist;
 use ts_core::scenario_marks::{ScenarioMarks, TrainOp};
 use ts_core::scenario_props as sp;
-use ts_core::swap_plan::{self as plan, MissingWant, Origin, PendingSwaps};
+use ts_core::set_replace::{self as sr, AffectedOrders};
+use std::collections::BTreeSet;
+use ts_core::swap_plan::{self as plan, MissingWant, PendingSwaps};
 use ts_core::vehicle_cache::{Usage, VehicleCache};
 use ts_core::vehicle_swap::Target;
 
@@ -59,6 +61,8 @@ pub(crate) struct PendingUi {
     saving: Option<Saving>,
     /// The message of the last failed save: "Erneut versuchen" in the message bar.
     retry: Option<String>,
+    /// The driver instructions the marks break, and what that was worked out for: `generation` and the scenario text.
+    orders: Option<(u64, Arc<String>, Option<AffectedOrders>)>,
 }
 
 impl PendingUi {
@@ -68,6 +72,20 @@ impl PendingUi {
 
     pub(crate) fn generation(&self) -> u64 {
         self.generation
+    }
+
+    /// Looks the marks over again (when they or the scenario text `xml` changed) for driver instructions they break.
+    pub(crate) fn check_orders(&mut self, xml: &Arc<String>) {
+        if self.orders.as_ref().is_some_and(|(g, x, _)| *g == self.generation && Arc::ptr_eq(x, xml)) {
+            return;
+        }
+        let found = (!self.swaps.is_empty() && !xml.is_empty()).then(|| sr::broken_orders(&self.swaps, xml)).flatten();
+        self.orders = Some((self.generation, xml.clone(), found));
+    }
+
+    /// The driver instructions the marks would break (as of the last [`PendingUi::check_orders`]).
+    pub(crate) fn broken_orders(&self) -> Option<&AffectedOrders> {
+        self.orders.as_ref().filter(|(g, ..)| *g == self.generation && !self.swaps.is_empty()).and_then(|o| o.2.as_ref())
     }
 
     pub(crate) fn is_saving(&self) -> bool {
@@ -83,9 +101,10 @@ impl PendingUi {
         self.leave = Some(l);
     }
 
-    /// Marks `new` for `targets` (one undo step). Returns the number of vehicles that changed.
-    pub(crate) fn mark(&mut self, targets: &[Target], new: &BlueprintRef) -> usize {
-        self.changed(|s| s.assign(targets, new, Origin::Manual))
+    /// Marks `new`, picked by the user, for `targets` (one undo step, see [`PendingSwaps::pick`]); `repainted` = the
+    /// vehicles with a repaint. Returns the number of vehicles that changed.
+    pub(crate) fn mark(&mut self, targets: &[Target], new: &BlueprintRef, repainted: &BTreeSet<(usize, usize)>) -> usize {
+        self.changed(|s| s.pick(targets, new, repainted))
     }
 
     /// Notes what kind a vehicle is that is to come in (for the dry run of the marks).
@@ -116,6 +135,15 @@ impl PendingUi {
     /// Takes every mark of one train back.
     pub(crate) fn forget_train(&mut self, consist: usize) -> usize {
         self.changed(|s| s.forget_train(consist))
+    }
+
+    /// Takes over marks that were made from these with one further undo step (a train set put in).
+    pub(crate) fn adopt(&mut self, marks: PendingSwaps) {
+        self.changed(|s| {
+            let added = usize::from(marks.step_count() > s.step_count());
+            *s = marks;
+            added
+        });
     }
 
     /// Takes the last mark back. False when there is none.
@@ -157,6 +185,11 @@ impl PendingUi {
     pub(crate) fn can_retry(&self, msg: &str) -> bool {
         !self.swaps.is_empty() && self.retry.as_deref() == Some(msg)
     }
+}
+
+/// The warning about driver instructions that marks or swaps would break: each order with its place and train.
+pub(crate) fn orders_warning(lost: &AffectedOrders, file: &[ScenarioConsist]) -> String {
+    format!("⚠ {}", crate::scenario_sets_view::orders_text(lost, file))
 }
 
 /// `+0:10:00` style text of a shift in seconds.
@@ -260,6 +293,9 @@ pub(crate) fn save_controls(ui: &mut egui::Ui, p: &mut PendingUi) -> bool {
     if !p.swaps.groups().is_empty() {
         crate::scenario_vehicle_swap::numbers_checkbox(ui);
     }
+    if p.broken_orders().is_some() {
+        ui.label(RichText::new(tr("⚠ Fahraufträge betroffen")).color(WARN).strong()).on_hover_text(tr("Die Einzelheiten stehen unten. Speichern ist trotzdem möglich."));
+    }
     clicked
 }
 
@@ -332,7 +368,8 @@ impl App {
             Page::List => None,
         };
         if st.ed.ws.pend.asking.is_some() {
-            match leave_dialog(&ctx, st.ed.ws.pend.swaps.changes()) {
+            let warning = st.ed.ws.pend.broken_orders().map(|lost| orders_warning(lost, st.ed.consists.as_deref().unwrap_or_default()));
+            match leave_dialog(&ctx, st.ed.ws.pend.swaps.changes(), warning.as_deref()) {
                 Some(LeaveAnswer::Save) => {
                     let after = st.ed.ws.pend.asking.take();
                     if let Some(f) = &folder {
@@ -389,12 +426,16 @@ enum LeaveAnswer {
 }
 
 /// "Änderungen speichern?" with Speichern / Nicht speichern / Abbrechen (Escape = Abbrechen).
-fn leave_dialog(ctx: &egui::Context, changes: usize) -> Option<LeaveAnswer> {
+fn leave_dialog(ctx: &egui::Context, changes: usize, warning: Option<&str>) -> Option<LeaveAnswer> {
     let mut out = None;
     let r = egui::Modal::new(egui::Id::unique("pending_leave_dialog")).show(ctx, |ui| {
         ui.set_width(460.0);
         ui.label(RichText::new(tr("Änderungen speichern?")).size(16.0).strong());
         ui.label(RichText::new(tf("{} Änderungen sind vorgemerkt und noch nicht gespeichert.", &[&changes])).color(MUTED).size(12.5));
+        if let Some(w) = warning {
+            ui.add_space(8.0);
+            egui::ScrollArea::vertical().id_salt("leave_orders").max_height(200.0).show(ui, |ui| ui.label(RichText::new(w).color(WARN)));
+        }
         ui.add_space(10.0);
         ui.horizontal(|ui| {
             if theme::primary_button(ui, &tr("Speichern")).clicked() {

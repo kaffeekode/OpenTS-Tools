@@ -12,8 +12,8 @@ use super::*;
 use crate::i18n::{tf, tr};
 use crate::scenario_editor_consists::{blueprint_stem, consist_title, Train};
 use crate::scenario_editor_view::{Dialog, Section};
-use crate::scenario_list_view::{msg_bar_with, Page, ScenUi};
-use crate::scenario_pending::{save_controls, Leave, PendingUi};
+use crate::scenario_list_view::{msg_bar_height, msg_bar_with, Page, ScenUi};
+use crate::scenario_pending::{orders_warning, save_controls, Leave, PendingUi};
 use crate::theme::{self, *};
 use crate::vehicle_tiles::{group_runs, should_group, tiles_per_row, Tile, TileSub};
 use eframe::egui::{pos2, vec2, Align, Key, KeyboardShortcut, Layout, Modifiers, Rect, Sense, UiBuilder};
@@ -263,6 +263,16 @@ pub(crate) struct WsState {
     suggest_n: Option<(SuggestKey, usize)>,
     /// The list keys of this frame.
     pub keys: NavKeys,
+    /// Train sets: the frames in the tiles and the window "Durch Verband ersetzen".
+    pub sets: crate::scenario_sets_view::SetsUi,
+}
+
+impl WsState {
+    /// Ends picking a vehicle to insert and forgets the selected new one.
+    pub(crate) fn clear_insert(&mut self) {
+        self.insert = None;
+        self.new_sel = None;
+    }
 }
 
 /// Missing vehicles (normalised blueprint in `missing`) of `consists` without a mark.
@@ -290,6 +300,16 @@ fn train_note(m: &ts_core::scenario_marks::ScenarioMarks, file: &[ScenarioConsis
         }
     }
     out.join(", ")
+}
+
+/// Those of `targets` that carry a repaint.
+pub(crate) fn repainted(extras: &ts_core::scenario_details::ScenarioExtras, targets: &[Target]) -> BTreeSet<(usize, usize)> {
+    targets.iter().map(|t| (t.consist, t.pos)).filter(|k| reskin_of(extras, *k).is_some()).collect()
+}
+
+/// The repaint vehicle (consist, position) carries in the file.
+fn reskin_of(extras: &ts_core::scenario_details::ScenarioExtras, key: (usize, usize)) -> Option<&BlueprintRef> {
+    extras.vehicles.get(&key).and_then(|d| d.reskin.as_ref()).filter(|r| !r.id.is_empty())
 }
 
 /// Whether a new vehicle can be a driven one, as far as its class tells before it is written.
@@ -324,14 +344,15 @@ fn may_drive(cache: &vc::VehicleCache, bp: &BlueprintRef) -> bool {
     !matches!(class, VehicleClass::FreightWagon | VehicleClass::PassengerCoach | VehicleClass::Tender)
 }
 
-/// The marks of a vehicle that keep it in its place, in a few words.
-fn edit_note(e: &ts_core::swap_plan::Edit) -> String {
+/// The marks of a vehicle that keep it in its place, in a few words. `file` = turned as it stands in the file now:
+/// the note says how it will stand, not what is done to it.
+fn edit_note(e: &ts_core::swap_plan::Edit, file: bool) -> String {
     let mut out = Vec::new();
     if e.drive {
         out.push(tr("gefahrene Lok"));
     }
     if e.flip {
-        out.push(tr("gedreht"));
+        out.push(if e.flipped_after(file) { tr("gedreht") } else { tr("nicht mehr gedreht") });
     }
     if let Some(n) = &e.number {
         out.push(tf("Nr. {}", &[n]));
@@ -452,9 +473,21 @@ impl App {
             self.ws_header(&mut h, &mut st, &sc)
         };
         let mut bottom = full.bottom();
-        let msg_rect = st.ed.msg.is_some().then(|| {
-            let r = Rect::from_min_max(pos2(full.left(), bottom - FOOTER), pos2(full.right(), bottom));
-            bottom -= FOOTER + GAP;
+        // taller when the text needs more than one line
+        let msg_rect = st.ed.msg.as_ref().map(|(t, _)| {
+            let (action, _) = self.msg_action(&st);
+            let height = msg_bar_height(ui, t, full.width(), action.as_deref()).max(FOOTER);
+            let r = Rect::from_min_max(pos2(full.left(), bottom - height), pos2(full.right(), bottom));
+            bottom -= height + GAP;
+            r
+        });
+        // above it, as long as the marks would break driver instructions: which ones (saving stays possible)
+        st.ed.ws.pend.check_orders(&st.ed.extras.xml);
+        let warning = st.ed.ws.pend.broken_orders().map(|lost| orders_warning(lost, st.ed.consists.as_deref().unwrap_or_default()));
+        let warn_rect = warning.as_ref().map(|w| {
+            let height = (ui.painter().layout(w.clone(), egui::FontId::proportional(12.5), WARN, full.width() - 24.0).size().y + 16.0).min(110.0);
+            let r = Rect::from_min_max(pos2(full.left(), bottom - height), pos2(full.right(), bottom));
+            bottom -= height + GAP;
             r
         });
         let body = Rect::from_min_max(pos2(full.left(), header.bottom() + GAP), pos2(full.right(), bottom));
@@ -478,13 +511,17 @@ impl App {
             self.properties_tab(&mut p, &mut st, folder, &sc);
             }
         }
+        if let (Some(r), Some(w)) = (warn_rect, &warning) {
+            ui.painter().rect_filled(r, 8.0, WARN.gamma_multiply(0.12));
+            let mut f = ui.new_child(UiBuilder::new().max_rect(r.shrink2(vec2(12.0, 8.0))).layout(Layout::top_down(Align::Min)));
+            egui::ScrollArea::vertical().id_salt("ws_orders_warning").auto_shrink([false, false]).show(&mut f, |ui| {
+                ui.label(RichText::new(w).color(WARN).size(12.5));
+            });
+        }
         if let Some(r) = msg_rect {
             let mut f = ui.new_child(UiBuilder::new().max_rect(r).layout(Layout::top_down(Align::Min)));
-            let retry = st.ed.msg.as_ref().is_some_and(|(t, _)| st.ed.ws.pend.can_retry(t)) && !st.ed.ws.pend.is_saving();
-            // not while marks exist: they are positions in the file as it is now
-            // (after a half written save the marks refer to exactly the files it restores)
-            let undoable = st.ed.undo.is_some() && (st.ed.ws.pend.swaps().is_empty() || st.ed.ws.pend.broken);
-            let action = if undoable { Some(tr("Rückgängig")) } else { retry.then(|| tr("Erneut versuchen")) };
+            let (action, retry) = self.msg_action(&st);
+            let undoable = self.msg_undoable(&st);
             let clicked = msg_bar_with(&mut f, &mut st.ed.msg, action.as_deref());
             // undo belongs to the save: another action's message ends it, closing the message does not (the head keeps it)
             if !st.ed.ws.pend.broken && st.ed.undo.as_ref().is_some_and(|(_, m)| st.ed.msg.as_ref().is_some_and(|(t, _)| t != m)) {
@@ -562,6 +599,7 @@ impl App {
                             e.add.remove(j);
                             e.drive_new = e.drive_new.filter(|d| *d != j).map(|d| d - usize::from(d > j));
                             e.flip_new = e.flip_new.iter().filter(|d| **d != j).map(|d| d - usize::from(*d > j)).collect();
+                            e.load_new = e.load_new.iter().filter(|d| *d.0 != j).map(|(d, on)| (d - usize::from(*d > j), *on)).collect();
                         }
                     });
                     });
@@ -580,6 +618,8 @@ impl App {
             _ => {}
         }
         self.editor_dialogs(ui, &mut st, folder, &sc);
+        let can_mark = loose && st.ed.consists_pending.is_none() && !st.ed.ws.pend.is_saving();
+        self.sets_window(ui, &mut st, folder, can_mark);
         if st.rules.is_some() {
             self.rules_window(ui, &mut st);
         }
@@ -587,6 +627,23 @@ impl App {
             st.ed.ws.pend.request(Leave::Back);
         }
         self.scen = st;
+        if std::mem::take(&mut self.scen.ed.rescan_assets) {
+            // reads the scenario again as well; marks and the open page stay
+            self.refresh_checks();
+        }
+    }
+
+    /// Whether the message bar offers "Rückgängig": not while marks exist, they are positions in the file as it is
+    /// now (after a half written save the marks refer to exactly the files it restores).
+    fn msg_undoable(&self, st: &ScenUi) -> bool {
+        st.ed.undo.is_some() && (st.ed.ws.pend.swaps().is_empty() || st.ed.ws.pend.broken)
+    }
+
+    /// The button of the message bar, and whether the shown message can be retried.
+    fn msg_action(&self, st: &ScenUi) -> (Option<String>, bool) {
+        let retry = st.ed.msg.as_ref().is_some_and(|(t, _)| st.ed.ws.pend.can_retry(t)) && !st.ed.ws.pend.is_saving();
+        let action = if self.msg_undoable(st) { Some(tr("Rückgängig")) } else { retry.then(|| tr("Erneut versuchen")) };
+        (action, retry)
     }
 
     /// The keys of the workspace: Strg+S saves (also while typing), Strg+Z takes the last mark back (or, without marks,
@@ -598,7 +655,7 @@ impl App {
     fn ws_keys(&mut self, ui: &egui::Ui, st: &mut ScenUi, folder: &str) {
         let ctx = ui.ctx().clone();
         st.ed.ws.keys = NavKeys::default();
-        if st.ed.dialog.is_some() || st.ed.ws.pend.modal_open() || st.rules.is_some() {
+        if st.ed.dialog.is_some() || st.ed.ws.pend.modal_open() || st.rules.is_some() || st.ed.ws.sets.open() {
             return;
         }
         let menu_open = egui::Popup::is_any_open(&ctx);
@@ -813,6 +870,9 @@ impl App {
             ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
                 let r = theme::icon_button(ui, Icon::Dots, MUTED, true).on_hover_text(tr("Weitere Aktionen"));
                 egui::Popup::menu(&r).show(|ui| self.more_menu(ui, st, consists));
+                if quiet(ui, &format!("⟳ {}", tr("Neu laden"))).on_hover_text(tr("Liest das Szenario und die installierten Fahrzeuge noch einmal.")).clicked() {
+                    st.ed.rescan_assets = true;
+                }
             });
         });
         ui.add_space(4.0);
@@ -960,7 +1020,7 @@ impl App {
         resp
     }
 
-    /// The menu "⋯" of the trains: remember them for a comparison, read them again.
+    /// The menu "⋯" of the trains: remember them for a comparison, replace several by a train set.
     fn more_menu(&self, ui: &mut egui::Ui, st: &mut ScenUi, consists: &[ScenarioConsist]) {
         if ui.add_enabled(!consists.is_empty(), egui::Button::new(tr("Als Vergleich A merken"))).on_hover_text(tr("Danach ein anderes Szenario öffnen; der Vergleich steht unter Eigenschaften › Züge-Aktionen.")).clicked() {
             let name = self.scenarios.iter().find(|s| Some(&s.folder) == self.scen_folder(st).as_ref()).map(|s| s.name.clone()).unwrap_or_default();
@@ -968,8 +1028,8 @@ impl App {
             st.ed.msg = Some((tr("Vergleich A gemerkt. Jetzt ein anderes Szenario öffnen."), true));
             ui.close();
         }
-        if ui.button(tr("Neu laden")).on_hover_text(tr("Liest Scenario.bin noch einmal.")).clicked() {
-            st.ed.reload_consists = true;
+        if ui.add_enabled(!consists.is_empty(), egui::Button::new(tr("Mehrere Züge durch Verband ersetzen …"))).clicked() {
+            st.ed.ws.sets.request = Some((st.ed.consist_sel, crate::scenario_sets_view::Mode::Many));
             ui.close();
         }
     }
@@ -992,6 +1052,7 @@ impl App {
         }
         crate::scenario_details_view::train_menu_orders(ui, st);
         ui.separator();
+        crate::scenario_sets_view::save_set_entry(ui, st, c.index, false);
         ui.add_enabled_ui(mark && !deleted, |ui| {
             if ui.button(tr("Umbenennen …")).on_hover_text(tr("Setzt den Dienstnamen in EN/FR/IT/DE/ES.")).clicked() {
                 st.ed.dialog = Some(Dialog::Train(Train::Rename(name)));
@@ -1015,6 +1076,10 @@ impl App {
                 ui.close();
             }
             crate::scenario_editor_consists::train_menu_more(ui, st, c, mark);
+            if ui.button(tr("Zug durch Verband ersetzen …")).clicked() {
+                st.ed.ws.sets.request = Some((Some(c.index), crate::scenario_sets_view::Mode::Train));
+                ui.close();
+            }
             ui.separator();
             if ui.button(RichText::new(tr("Zum Löschen vormerken")).color(BAD)).on_hover_text(tr("Der Zug bleibt bis „Speichern“ in der Datei; Strg+Z nimmt die Vormerkung zurück.")).clicked() {
                 act = Some(Act::Train(Train::Delete));
@@ -1309,6 +1374,15 @@ impl App {
         let marked = c.vehicles.iter().filter(|v| pending.is_marked(c.index, v.pos)).count();
         // tiles: runs of equal vehicles (same blueprint, same mark) in long trains
         let keys: Vec<(String, Option<String>, String)> = c.vehicles.iter().map(|v| (normalize(&v.blueprint.path()), if pending.is_deleted(c.index, v.pos) { Some(String::from("\u{0}delete")) } else { pending.get(c.index, v.pos).map(|a| normalize(&a.new.path())) }, format!("{:?}", pending.edit_of(c.index, v.pos).map(|e| (e.flip, &e.number, e.loaded, e.drive, e.copies, &e.add, &e.flip_new, e.drive_new, (!e.add.is_empty()).then_some(v.pos)))))).collect();
+        let standing = self.standing_sets(ui, st, &pending, c);
+        let mut keys = keys;
+        for (n, (_, positions)) in standing.iter().enumerate() {
+            for (k, v) in c.vehicles.iter().enumerate() {
+                if positions.contains(&v.pos) {
+                    keys[k].2.push_str(&format!("#{n}"));
+                }
+            }
+        }
         let unfolded = &st.ed.ws.unfolded;
         let runs = group_runs(&keys, grouped, |r| c.vehicles[r].iter().any(|v| unfolded.contains(&(c.index, v.pos))));
         // the run each unfolded vehicle belongs to, to fold it again on double click
@@ -1421,7 +1495,11 @@ impl App {
                 let class = cache.find(&v.blueprint).map(|x| x.class).unwrap_or_else(|| vc::guess_class(&v.blueprint));
                 let top = if vs_.len() > 1 { span_label(v.pos, last.pos) } else { format!("{} · {}", v.pos, class_word(class, v.kind)) };
                 let mut tooltip = vec![full_path(&v.blueprint)];
-                if let Some(new) = &mark {
+                // marked with its own blueprint: written again without the repaint
+                let unpaint = mark.as_ref().is_some_and(|new| normalize(&new.path()) == normalize(&v.blueprint.path()));
+                if let (true, Some(skin)) = (unpaint, reskin_of(&st.ed.extras, (c.index, v.pos))) {
+                    tooltip.push(tf("Lackierung wird entfernt: {}", &[&full_path(skin)]));
+                } else if let Some(new) = &mark {
                     tooltip[0] = full_path(new);
                     tooltip.push(tf("Bisher: {}", &[&full_path(&v.blueprint)]));
                 } else if let (true, Some(i)) = (bad, index.as_deref()) {
@@ -1436,7 +1514,7 @@ impl App {
                 if turned > 0 {
                     tooltip.push(if vs_.len() == 1 { tr("Gedreht") } else { tf("{} von {} gedreht", &[&turned, &vs_.len()]) });
                 }
-                let note = pending.edit_of(c.index, v.pos).map(edit_note);
+                let note = pending.edit_of(c.index, v.pos).map(|e| edit_note(e, v.flipped));
                 if let Some(n) = &note {
                     tooltip.push(tf("Vorgemerkt: {}", &[n]));
                 }
@@ -1458,7 +1536,7 @@ impl App {
                     count: (vs_.len() > 1).then_some(vs_.len()),
                     name: self.vehicle_name(&cache, &v.blueprint),
                     sub: if bad { TileSub::Missing } else { TileSub::Provider(v.blueprint.provider.clone()) },
-                    pending: if deleted || pending.is_deleted(c.index, v.pos) { Some(tr("wird gelöscht")) } else { mark.as_ref().map(|n| match &note { Some(e) => format!("{} · {e}", self.vehicle_name(&cache, n)), None => self.vehicle_name(&cache, n) }) },
+                    pending: if deleted || pending.is_deleted(c.index, v.pos) { Some(tr("wird gelöscht")) } else { mark.as_ref().map(|n| { let name = if unpaint { tr("ohne Lackierung") } else { self.vehicle_name(&cache, n) }; match &note { Some(e) => format!("{name} · {e}"), None => name } }) },
                     note,
                     missing: bad,
                     selected: vs_.iter().any(|x| st.ed.vehicles_sel.contains(&x.pos)),
@@ -1479,9 +1557,16 @@ impl App {
             shown.push(t);
             owner.push(k);
             added.push(None);
-            let at = c.vehicles[runs[k].end - 1].pos;
+            let last = &c.vehicles[runs[k].end - 1];
+            let at = last.pos;
             for (j, bp) in pending.edit_of(c.index, at).into_iter().flat_map(|e| e.add.iter().enumerate()) {
                 let name = self.vehicle_name(&cache, bp);
+                // the direction as it will be after saving
+                let turned = pending.edit_of(c.index, at).is_some_and(|e| e.new_flipped(last.flipped, j));
+                let mut tooltip = vec![full_path(bp), tf("Neu hinter Nr. {}", &[&at])];
+                if turned {
+                    tooltip.push(tr("Gedreht"));
+                }
                 shown.push(Tile {
                     span: vec![at],
                     top: tr("neu"),
@@ -1493,11 +1578,11 @@ impl App {
                     missing: false,
                     selected: st.ed.ws.new_sel == Some((c.index, at, j)),
                     also: false,
-                    turned: pending.edit_of(c.index, at).is_some_and(|e| e.flip_new.contains(&j)).then_some(true),
+                    turned: turned.then_some(true),
                     player: (drive_new == Some((at, j))).then_some(true),
                     bp: bp.clone(),
                     pic: None,
-                    tooltip: vec![full_path(bp), tf("Neu hinter Nr. {}", &[&at])],
+                    tooltip,
                 });
                 owner.push(k);
                 added.push(Some(j));
@@ -1526,7 +1611,14 @@ impl App {
                 }
             }
         }
+        if let Some(positions) = crate::scenario_sets_view::name_chips(ui, &standing) {
+            st.ed.ws.new_sel = None;
+            st.ed.vehicle_anchor = positions.first().copied();
+            st.ed.vehicles_sel = positions.into_iter().collect();
+        }
         let resps = self.strip(ui, &format!("ws_strip_{}", c.index), &mut tiles, per_row, tile_w);
+        let spans: Vec<Option<Vec<usize>>> = tiles.iter().zip(&added).map(|(t, j)| j.is_none().then(|| t.span.clone())).collect();
+        crate::scenario_sets_view::paint_frames(ui, &resps, &spans, &standing);
         if let Some((from, to)) = crate::vehicle_tiles::dropped(ui, &resps).filter(|_| mark && !locked) {
             // a folded run moves as one
             let of = |k: usize| -> Vec<ts_core::scenario_marks::Item> {
@@ -1612,6 +1704,11 @@ impl App {
                     open_blueprint_folder(index.as_deref(), &assets, &v.blueprint);
                     ui.close();
                 }
+                if ui.add_enabled(mark && !locked, egui::Button::new(tr("Durch Verband ersetzen …"))).clicked() {
+                    st.ed.ws.sets.request = Some((Some(c.index), crate::scenario_sets_view::Mode::Selection));
+                    ui.close();
+                }
+                crate::scenario_sets_view::save_set_entry(ui, st, c.index, true);
                 ui.separator();
                 let doomed_one = st.ed.vehicles_sel.first().is_some_and(|p| pending.is_deleted(c.index, *p));
                 ui.add_enabled_ui(mark && !locked && one && !doomed_one, |ui| {
@@ -1682,9 +1779,15 @@ impl App {
             st.ed.vehicles_sel = c.vehicles.iter().filter(|v| normalize(&v.blueprint.path()) == k).map(|v| v.pos).collect();
         }
         ui.add_space(12.0);
-        if !inserting && ui.add_enabled(mark && !locked, egui::Button::new(tr("+ Fahrzeug hinzufügen"))).on_hover_text(tr("Fügt ein beliebiges Fahrzeug hinter dem gewählten ein, ohne Auswahl am Zugende.")).clicked() {
-            st.ed.ws.insert = Some(c.index); if let Some((_, pos, _)) = st.ed.ws.new_sel.take() { st.ed.vehicles_sel = [pos].into(); }
-        }
+        ui.horizontal(|ui| {
+            if !inserting && ui.add_enabled(mark && !locked, egui::Button::new(tr("+ Fahrzeug hinzufügen"))).on_hover_text(tr("Fügt ein beliebiges Fahrzeug hinter dem gewählten ein, ohne Auswahl am Zugende.")).clicked() {
+                st.ed.ws.insert = Some(c.index); if let Some((_, pos, _)) = st.ed.ws.new_sel.take() { st.ed.vehicles_sel = [pos].into(); }
+            }
+            if ui.add_enabled(mark && !locked, egui::Button::new(RichText::new(tr("Durch Verband ersetzen …")).color(crate::scenario_sets_view::VIOLET))).on_hover_text(tr("Ersetzt die gewählten Fahrzeuge, den Zug oder mehrere Züge durch einen Verband.")).clicked() {
+                let mode = if st.ed.vehicles_sel.is_empty() { crate::scenario_sets_view::Mode::Train } else { crate::scenario_sets_view::Mode::Selection };
+                st.ed.ws.sets.request = Some((Some(c.index), mode));
+            }
+        });
         ui.add_space(12.0);
         match &target {
             Some(t) => act = self.replacement_panel(ui, st, t, mark).or(act),
@@ -1717,7 +1820,8 @@ impl App {
 
     fn ws_assign(&mut self, st: &mut ScenUi, targets: Vec<Target>, new: BlueprintRef) {
         self.know_vehicle(st, &new);
-        st.ed.ws.pend.mark(&targets, &new);
+        let repainted = repainted(&st.ed.extras, &targets);
+        st.ed.ws.pend.mark(&targets, &new, &repainted);
         if st.ed.consist_sel.is_some() {
             return;
         }
@@ -1734,6 +1838,12 @@ impl App {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn the_note_says_how_a_vehicle_will_stand() {
+        let e = ts_core::swap_plan::Edit { flip: true, ..Default::default() };
+        assert_eq!((edit_note(&e, false), edit_note(&e, true)), (tr("gedreht"), tr("nicht mehr gedreht")));
+    }
     use crate::vehicle_tiles::TILE_MIN;
 
     fn bp(id: &str) -> BlueprintRef {

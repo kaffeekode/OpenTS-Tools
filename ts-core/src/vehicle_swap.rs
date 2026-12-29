@@ -261,12 +261,12 @@ impl NewVehicle {
     }
 
     /// The blueprint written as the vehicle's own: the reskinned vehicle for a reskin, else the blueprint itself.
-    fn base(&self) -> &BlueprintRef {
+    pub(crate) fn base(&self) -> &BlueprintRef {
         self.info.as_ref().and_then(|i| i.reskin_of.as_ref()).unwrap_or(&self.blueprint)
     }
 
     /// The reskin id to write, if the new blueprint is a reskin.
-    fn reskin(&self) -> Option<&BlueprintRef> {
+    pub(crate) fn reskin(&self) -> Option<&BlueprintRef> {
         self.info.as_ref().and_then(|i| i.reskin_of.as_ref()).map(|_| &self.blueprint)
     }
 }
@@ -317,7 +317,7 @@ pub(crate) fn number_counts(xml: &str) -> HashMap<String, usize> {
 }
 
 /// Ranges of the texts of the `<e>` entries inside every `<list>...</list>` of `xml[from..to]` (absolute positions).
-fn list_entries(xml: &str, from: usize, to: usize, list: &str) -> Vec<(usize, usize)> {
+pub(crate) fn list_entries(xml: &str, from: usize, to: usize, list: &str) -> Vec<(usize, usize)> {
     let (open, close) = (format!("<{list}>"), format!("</{list}>"));
     let mut out = Vec::new();
     let mut at = from;
@@ -374,18 +374,16 @@ fn new_number(old: &str, list: &[String], used: &BTreeSet<String>, rnd: &mut dyn
     }
 }
 
-/// Gives vehicle `pos` of consist `consist` a new number (see [`new_number`]) and moves every reference along: the
-/// entry at the same position of the consist driver's `InitialRV` (only if it holds the old number) and every
-/// `RailVehicleNumber` entry of the scenario with the old number. A number that several vehicles share and that
-/// driver instructions refer to stays (the reference could mean either vehicle): `Err` with the reason.
-/// `counts` are the numbers of the scenario before the swap, `used` all numbers given so far.
-fn renumber(xml: &mut String, consist: usize, pos: usize, list: &[String], counts: &HashMap<String, usize>, used: &mut BTreeSet<String>, rnd: &mut dyn FnMut() -> u32) -> std::result::Result<String, String> {
+/// Gives vehicle `pos` of consist `consist` a new number (see [`new_number`]) and moves the entry at the same position
+/// of the consist driver's `InitialRV` along (only if it holds the old number). A vehicle whose number driver
+/// instructions name (`RailVehicleNumber`) keeps it: `Ok(None)`.
+/// `used` are all numbers of the scenario before the swap and those given so far.
+fn renumber(xml: &mut String, consist: usize, pos: usize, list: &[String], used: &mut BTreeSet<String>, rnd: &mut dyn FnMut() -> u32) -> std::result::Result<Option<String>, String> {
     use crate::scenario_fields::{escape, unescape};
     let (a, b) = scc::entity_span(xml, consist, pos).ok_or("Fahrzeug nicht gefunden")?;
     let (old, ns, ne) = unique_number(&xml[a..b]).ok_or("keine UniqueNumber")?;
-    let refs: Vec<(usize, usize)> = if old.is_empty() { Vec::new() } else { list_entries(xml, 0, xml.len(), "RailVehicleNumber").into_iter().filter(|(s, e)| unescape(&xml[*s..*e]) == old).collect() };
-    if counts.get(&old).copied().unwrap_or(0) > 1 && !refs.is_empty() {
-        return Err(format!("Nummer {old} haben mehrere Fahrzeuge und Fahrbefehle verweisen darauf – behalten"));
+    if !old.is_empty() && list_entries(xml, 0, xml.len(), "RailVehicleNumber").into_iter().any(|(s, e)| unescape(&xml[s..e]) == old) {
+        return Ok(None);
     }
     let new = new_number(&old, list, used, rnd);
     used.insert(new.clone());
@@ -393,7 +391,6 @@ fn renumber(xml: &mut String, consist: usize, pos: usize, list: &[String], count
     // collect every place to change, then replace from the back so earlier positions stay valid
     let mut places: Vec<(usize, usize)> = vec![(a + ns, a + ne)];
     if !old.is_empty() {
-        places.extend(refs);
         if let Some((ca, cb)) = scc::consist_span(xml, consist) {
             if let Some(&(s, e)) = list_entries(xml, ca, cb, "InitialRV").get(pos - 1) {
                 if unescape(&xml[s..e]) == old && !places.contains(&(s, e)) {
@@ -403,11 +400,10 @@ fn renumber(xml: &mut String, consist: usize, pos: usize, list: &[String], count
         }
     }
     places.sort();
-    places.dedup();
     for (s, e) in places.into_iter().rev() {
         xml.replace_range(s..e, &esc);
     }
-    Ok(new)
+    Ok(Some(new))
 }
 
 /// A number like `old` (see [`new_number`]) that no vehicle of the scenario has.
@@ -425,6 +421,7 @@ pub fn insert_vehicle(xml: &str, consist: usize, after: usize, new: &NewVehicle,
     let sep_start = xml[..es].rfind('>').map(|p| p + 1).unwrap_or(es);
     let mut out = format!("{}{}{}{}", &xml[..end], &xml[sep_start..es], &xml[es..end], &xml[end..]);
     let pos = after + 1;
+    let engines_before = engine_positions(xml, consist).len();
     out = scc::swap_single(&out, consist, pos, new.base(), new.name.as_deref(), new.mass).or_else(|| scc::swap_single(&out, consist, pos, new.base(), None, None))?;
     let (a, b) = scc::entity_span(&out, consist, pos)?;
     let mut ids = crate::swap_fixup::used_ids(&out);
@@ -442,7 +439,8 @@ pub fn insert_vehicle(xml: &str, consist: usize, after: usize, new: &NewVehicle,
             if let Ok(driven) = out[ca + s..ca + e].trim().parse::<usize>() {
                 // locomotives in front of the inserted one
                 let ahead = (1..pos).filter_map(|p| scc::entity_span(&out, consist, p)).filter(|(a, b)| VehicleKind::of_entity(&out[*a..*b]) == VehicleKind::Engine).count();
-                if ahead <= driven {
+                // only an index that names a locomotive moves along with it
+                if driven < engines_before && ahead <= driven {
                     out.replace_range(ca + s..ca + e, &(driven + 1).to_string());
                 }
             }
@@ -466,7 +464,7 @@ pub fn random_source() -> impl FnMut() -> u32 {
 }
 
 /// The positions (from 1) of the locomotives of consist `consist`.
-fn engine_positions(xml: &str, consist: usize) -> Vec<usize> {
+pub(crate) fn engine_positions(xml: &str, consist: usize) -> Vec<usize> {
     (1..).map_while(|p| Some((p, scc::entity_span(xml, consist, p)?))).filter(|(_, (a, b))| VehicleKind::of_entity(&xml[*a..*b]) == VehicleKind::Engine).map(|(p, _)| p).collect()
 }
 
@@ -484,11 +482,10 @@ pub fn swap_vehicles(xml: &str, targets: &[Target], new: &NewVehicle, keep_flip:
     swap_vehicles_numbered(xml, targets, new, keep_flip, None)
 }
 
-/// [`swap_vehicles`], and with `renew` (a random source) every swapped vehicle gets a new number with its references
-/// moved along (see [`renumber`]); without it the numbers stay.
+/// [`swap_vehicles`], and with `renew` (a random source) every swapped vehicle gets a new number, except one driver
+/// instructions name (see [`renumber`]); without it the numbers stay.
 pub fn swap_vehicles_numbered(xml: &str, targets: &[Target], new: &NewVehicle, keep_flip: bool, mut renew: Option<&mut dyn FnMut() -> u32>) -> Swapped {
-    let counts = if renew.is_some() { number_counts(xml) } else { HashMap::new() };
-    let mut used: BTreeSet<String> = counts.keys().cloned().collect();
+    let mut used: BTreeSet<String> = if renew.is_some() { number_counts(xml).into_keys().collect() } else { BTreeSet::new() };
     let list: &[String] = new.info.as_ref().map(|i| i.numbers.as_slice()).unwrap_or(&[]);
     let (mut renumbered, mut kept_numbers) = (0, Vec::new());
     let mut out = xml.to_string();
@@ -517,8 +514,8 @@ pub fn swap_vehicles_numbered(xml: &str, targets: &[Target], new: &NewVehicle, k
         }
         done.push(t.clone());
         if let Some(rnd) = renew.as_mut() {
-            match renumber(&mut out, t.consist, t.pos, list, &counts, &mut used, &mut **rnd) {
-                Ok(_) => renumbered += 1,
+            match renumber(&mut out, t.consist, t.pos, list, &mut used, &mut **rnd) {
+                Ok(new) => renumbered += usize::from(new.is_some()),
                 Err(why) => kept_numbers.push(format!("Zug {}, Fahrzeug {}: {why}", t.consist, t.pos)),
             }
         }
@@ -537,7 +534,8 @@ pub fn swap_vehicles_numbered(xml: &str, targets: &[Target], new: &NewVehicle, k
         // the driven vehicle is no locomotive any more: the one that moves up takes over
         let want = engines.iter().filter(|p| **p < pos).count().min(engines.len().saturating_sub(1));
         if let Some((s, e, old)) = driven_index(&out, consist) {
-            if !engines.is_empty() && old != want {
+            // without any locomotive left (one may still be inserted) the index starts over
+            if old != want {
                 out.replace_range(s..e, &want.to_string());
             }
         }
@@ -758,7 +756,10 @@ fn plan_swap(route_dir: &Path, folder: &str, serz: &Path, work: &Path, keep_flip
     }
     let mut writes = vec![(bin_file, bytes)];
     if let Some(p) = &props {
-        let (x, c) = crate::swap_fixup::update_props(p, &sets, &player);
+        let (x, mut c) = crate::swap_fixup::update_props(p, &sets, &player);
+        let vehicles: Vec<&NewVehicle> = jobs.iter().map(|j| &j.1).collect();
+        let (x, players) = crate::swap_fixup::follow_player(p, &x, &xml, &out, &vehicles);
+        c.player = players;
         if c != PropsChange::default() {
             writes.push((props_file, x.into_bytes()));
             report.props = c;
@@ -916,15 +917,18 @@ mod tests {
         assert_eq!(numbers_of(&kept.xml), vec!["AB100", "AB200", "C1"]);
         assert_eq!(kept.renumbered, 0);
         assert_eq!(swap_vehicles_numbered(&xml, &first, &with_list(&["L1"]), true, None).xml, kept.xml);
-        // renewed from the numbering list: the free entry, InitialRV at the same place and the instruction move along
+        // a number an instruction names stays, with the instruction and the InitialRV, and that is no problem
         let mut seven = || 7u32;
         let s = swap_vehicles_numbered(&xml, &first, &with_list(&["AB200", "L1"]), true, Some(&mut seven));
-        assert_eq!((s.renumbered, s.kept_numbers.len()), (1, 0));
-        assert_eq!(numbers_of(&s.xml), vec!["L1", "AB200", "C1"], "AB200 is taken: the free list entry");
-        assert!(s.xml.contains("<InitialRV><e d:type=\"cDeltaString\">L1</e><e d:type=\"cDeltaString\">AB200</e></InitialRV>"));
-        assert!(s.xml.contains("<RailVehicleNumber><e d:type=\"cDeltaString\">L1</e></RailVehicleNumber>"));
+        assert_eq!((s.count, s.renumbered, s.kept_numbers.len()), (1, 0, 0));
+        assert_eq!(numbers_of(&s.xml), vec!["AB100", "AB200", "C1"]);
+        assert!(s.xml.contains("<InitialRV><e d:type=\"cDeltaString\">AB100</e><e d:type=\"cDeltaString\">AB200</e></InitialRV>"));
+        assert!(s.xml.contains("<RailVehicleNumber><e d:type=\"cDeltaString\">AB100</e></RailVehicleNumber>"));
+        // one nobody names is renewed from the numbering list: the free entry, InitialRV at the same place moves along
+        let s = swap_vehicles_numbered(&xml, &swap_targets(&list, 1, &[2], Scope::Selected), &with_list(&["AB100", "L1"]), true, Some(&mut seven));
+        assert_eq!((s.renumbered, numbers_of(&s.xml)), (1, vec!["AB100".to_string(), "L1".into(), "C1".into()]), "AB100 is taken: the free list entry");
+        assert!(s.xml.contains("<e d:type=\"cDeltaString\">L1</e></InitialRV>"));
         assert!(s.xml.contains("<RailVehicleNumber><e d:type=\"cDeltaString\"></e></RailVehicleNumber>"), "empty reference untouched");
-        assert!(!s.xml.contains("AB100"));
         // no list: the "change number" rule (prefix kept, three random digits); the other vehicles stay
         let second = swap_targets(&list, 1, &[2], Scope::Selected);
         let s = swap_vehicles_numbered(&xml, &second, &with_list(&[]), true, Some(&mut seven));
@@ -936,21 +940,22 @@ mod tests {
         let s = swap_vehicles_numbered(&xml, &third, &with_list(&[]), true, Some(&mut seven));
         let g = numbers_of(&s.xml)[2].clone();
         assert_eq!((g.len(), g.matches('-').count(), &g[14..15]), (36, 4, "4"), "{g}");
-        // a number two vehicles share that an instruction refers to: kept, with the reason
+        // a number two vehicles share that an instruction refers to: kept
         let dup = numbered("AB100");
         let dl = parse_scenario_consists(&dup);
         let s = swap_vehicles_numbered(&dup, &swap_targets(&dl, 1, &[1], Scope::Selected), &with_list(&["L1"]), true, Some(&mut seven));
         assert_eq!((s.count, s.renumbered), (1, 0));
-        assert!(s.kept_numbers[0].contains("AB100") && s.kept_numbers[0].contains("behalten"));
+        assert!(s.kept_numbers.is_empty());
         assert_eq!(numbers_of(&s.xml), vec!["AB100", "AB200", "AB100"]);
         // ... but a shared number no instruction refers to is renewed (the other consist's InitialRV stays)
         let dup2 = numbered("AB200");
         let s = swap_vehicles_numbered(&dup2, &swap_targets(&parse_scenario_consists(&dup2), 2, &[1], Scope::Selected), &with_list(&["L1"]), true, Some(&mut seven));
         assert_eq!(numbers_of(&s.xml), vec!["AB100", "AB200", "L1"]);
         assert!(s.xml.contains("<e d:type=\"cDeltaString\">AB100</e><e d:type=\"cDeltaString\">AB200</e></InitialRV>"));
-        // several vehicles in one swap never get the same number
+        // several vehicles in one swap never get the same number: vehicles 1 and 2 of a train nobody gives orders for
+        let free = xml.replace(">AB100</e></RailVehicleNumber>", "></e></RailVehicleNumber>");
         let all = swap_targets(&list, 1, &[1, 2], Scope::Selected);
-        let s = swap_vehicles_numbered(&xml, &all, &with_list(&["L1"]), true, Some(&mut seven));
+        let s = swap_vehicles_numbered(&free, &all, &with_list(&["L1"]), true, Some(&mut seven));
         let n = numbers_of(&s.xml);
         assert_eq!(n[0], "L1");
         assert!(n[1] != "L1" && n[1] != "AB200" && n[1].starts_with("AB"), "{n:?}");
