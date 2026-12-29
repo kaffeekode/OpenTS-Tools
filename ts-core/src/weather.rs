@@ -51,9 +51,10 @@ impl WeatherRef {
     /// all be in "provider · name product".
     pub fn matches(&self, query: &str) -> bool {
         let query = query.trim().trim_matches('"').trim().to_lowercase();
-        if query.contains(['\\', '/']) || query.ends_with(".xml") || query.ends_with(".bin") {
+        let whole_name = query.ends_with(".xml") || query.ends_with(".bin");
+        if whole_name || query.contains(['\\', '/']) {
             let query = plain(&query);
-            let mut parts: Vec<&str> = query.split('\\').filter(|p| !matches!(*p, "" | "..." | "…")).collect();
+            let mut parts: Vec<&str> = query.split('\\').map(str::trim).filter(|p| !matches!(*p, "" | "..." | "…")).collect();
             if let Some(at) = parts.iter().rposition(|p| *p == "assets") {
                 parts.drain(..=at);
             }
@@ -62,7 +63,9 @@ impl WeatherRef {
             if query.ends_with('\\') && !wanted.is_empty() {
                 wanted.push('\\');
             }
-            return plain(&self.path()).contains(&wanted);
+            let path = plain(&self.path());
+            // a file name with its ending is meant exactly: `Rain.xml` is neither `Rain 2` nor `Heavy Rain`
+            return if whole_name { format!("\\{path}").ends_with(&format!("\\{wanted}")) } else { path.contains(&wanted) };
         }
         let text = format!("{} · {} {}", self.provider, self.name(), self.product).to_lowercase();
         query.split_whitespace().all(|w| text.contains(w))
@@ -253,10 +256,11 @@ mod tests {
             r"North Line\Weather",
             r"\Weather\Heavy",
             "Heavy Rain.xml",
+            r"Acme Rail / North Line / Weather\Heavy Rain.xml",
         ] {
             assert!(w.matches(q), "{q}");
         }
-        for q in [r"Acme Rail\North\", r"Acme Rail\South Line", r"Other\North Line\Weather\Heavy Rain.xml", "Light Rain.xml"] {
+        for q in [r"Acme Rail\North\", r"Acme Rail\South Line", r"Other\North Line\Weather\Heavy Rain.xml", "Light Rain.xml", "Rain.xml", r"Acme Rail\North Line\Weather\Heavy.xml"] {
             assert!(!w.matches(q), "{q}");
         }
         assert!(!weather("Acme Rail", "North Line 2", "Heavy Rain").matches(r"Acme Rail\North Line\"));

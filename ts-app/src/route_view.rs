@@ -666,7 +666,7 @@ impl App {
                 current: current.as_ref(),
                 none_text: tr("Kein Wetter-Blueprint in RouteProperties.xml"),
                 shown: choice.as_ref().or(current.as_ref()),
-                enabled: true,
+                enabled: current.is_some(),
                 loading: self.weather_loading,
             };
             let changed = choice.as_ref().filter(|w| current.as_ref().is_some_and(|c| !c.same(w)));
