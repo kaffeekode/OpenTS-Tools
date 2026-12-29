@@ -210,7 +210,8 @@ pub fn to_xml(data: &[u8]) -> Result<String, String> {
             r.p += 1;
             r.cache.get(slot).cloned().filter(|l| l.kind != 0).ok_or_else(|| format!("empty cache slot {slot}"))?
         };
-        let tag = line.name.replace("::", "-");
+        // List elements have no name; `serz64` writes them as `e`.
+        let tag = if line.name.is_empty() { "e".to_string() } else { line.name.replace("::", "-") };
         match line.kind {
             b'P' => {
                 let id = r.u32()?;
@@ -470,5 +471,18 @@ mod tests {
         let got: Vec<(usize, String)> = consist_vehicle_refs(&b).unwrap().into_iter().map(|(c, r)| (c, r.id)).collect();
         assert_eq!(got, vec![(1, "RailVehicles\\a.xml".into()), (1, "RailVehicles\\a.xml".into()), (2, "RailVehicles\\b.xml".into())]);
         assert_eq!(blueprint_refs(&b).unwrap().len(), 4, "the distinct set is unchanged");
+    }
+
+    #[test]
+    fn names_unnamed_elements_e_as_serz64_does() {
+        let mut b = b"SERZ\0\0\x01\0".to_vec();
+        open(&mut b, "Element");
+        b.extend([0xFF, b'V']);
+        s(&mut b, "");
+        s(&mut b, "sInt32");
+        b.extend(7i32.to_le_bytes());
+        close(&mut b, "Element");
+        let xml = to_xml(&b).unwrap();
+        assert!(xml.contains("<Element><e d:type=\"sInt32\">7</e></Element>"), "{xml}");
     }
 }
