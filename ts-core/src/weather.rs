@@ -210,6 +210,11 @@ pub fn list_weather_with_archives(assets: &Path) -> Vec<WeatherRef> {
     out
 }
 
+/// A name of a `.pak` entry: UTF-8 or, in older ones, a single byte per character (Latin-1 covers the umlauts).
+fn entry_name(b: &[u8]) -> String {
+    std::str::from_utf8(b).map_or_else(|_| b.iter().map(|&c| char::from(c)).collect(), str::to_string)
+}
+
 /// The entry names of a `Blueprints.pak`, the packed blueprints of a product: a 20 byte header (`2ULB`, version 1,
 /// entry count, file length), then 24 bytes per entry (name length, name offset, data length, data offset, time).
 /// Only this table and the names are read.
@@ -227,17 +232,17 @@ fn pak_names(path: &Path) -> io::Result<Vec<String>> {
     }
     let mut table = vec![0; size as usize];
     file.read_exact(&mut table)?;
-    let mut names = Vec::new();
-    for entry in table.chunks_exact(24) {
-        let (n, at) = (u32_at(entry, 0), u32_at(entry, 4));
-        if n > 1024 || u64::from(at) + u64::from(n) > len {
-            return Err(bad());
-        }
-        let mut name = vec![0; n as usize];
-        file.seek(SeekFrom::Start(u64::from(at)))?;
-        file.read_exact(&mut name)?;
-        names.push(String::from_utf8_lossy(&name).into_owned());
+    // the names lie next to each other: read them in one go, not one by one
+    let spans: Vec<(u64, u64)> = table.chunks_exact(24).map(|e| (u64::from(u32_at(e, 4)), u64::from(u32_at(e, 0)))).collect();
+    let start = spans.iter().map(|s| s.0).min().unwrap_or(0);
+    let end = spans.iter().map(|s| s.0 + s.1).max().unwrap_or(0);
+    if end > len || end - start > 32 << 20 {
+        return Err(bad());
     }
+    let mut blob = vec![0; (end - start) as usize];
+    file.seek(SeekFrom::Start(start))?;
+    file.read_exact(&mut blob)?;
+    let names = spans.iter().map(|&(at, n)| entry_name(&blob[(at - start) as usize..(at - start + n) as usize])).collect();
     Ok(names)
 }
 
@@ -310,6 +315,12 @@ mod tests {
         fs::write(product.join("Blueprints.pak"), &pak[..50]).unwrap();
         assert!(list_weather_with_archives(&assets).is_empty());
         fs::remove_dir_all(&assets).unwrap();
+    }
+
+    #[test]
+    fn entry_names_of_both_encodings() {
+        assert_eq!(entry_name("Frühnebel".as_bytes()), "Frühnebel");
+        assert_eq!(entry_name(b"Fr\xfchnebel"), "Frühnebel");
     }
 
     #[test]

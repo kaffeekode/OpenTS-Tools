@@ -92,6 +92,8 @@ impl WeatherCard<'_> {
                         .close_behavior(egui::PopupCloseBehavior::CloseOnClickOutside)
                         .selected_text(self.shown.map(label).unwrap_or_default());
                     combo.show_ui(ui, |ui| {
+                        // a fixed height: a popup that shrank for a short search result would not grow again
+                        ui.set_min_height(390.0);
                         let search = ui.add(egui::TextEdit::singleline(filter).hint_text(tr("Suchen oder Pfad einfügen …")).desired_width(f32::INFINITY));
                         if ui.memory(|m| m.focused().is_none()) {
                             search.request_focus();
@@ -102,7 +104,7 @@ impl WeatherCard<'_> {
                         ui.data_mut(|d| d.insert_temp(seen, (now, since)));
                         let mut picked = None;
                         // only the entries scroll, so the search field stays visible
-                        egui::ScrollArea::vertical().max_height(350.0).auto_shrink([false, true]).show(ui, |ui| {
+                        egui::ScrollArea::vertical().max_height(350.0).min_scrolled_height(350.0).auto_shrink([false, false]).show(ui, |ui| {
                             let mut any = false;
                             for w in list.iter().filter(|w| w.matches(filter)) {
                                 any = true;
@@ -214,6 +216,19 @@ mod tests {
             frame(&ctx, &list, &current, &mut filter, vec![]);
         }
         let drawn = frame(&ctx, &list, &current, &mut filter, vec![]).0;
+        // the list is tall enough to choose from, not squeezed to a row or two
+        let rows = drawn.iter().filter(|d| d.0.starts_with("Acme · W")).count();
+        assert!(rows >= 10, "{rows} rows: {drawn:?}");
+        // and it grows back after a search that left only one row
+        for text in ["W07", ""] {
+            filter = text.to_string();
+            for _ in 0..30 {
+                frame(&ctx, &list, &current, &mut filter, vec![]);
+            }
+        }
+        let after = frame(&ctx, &list, &current, &mut filter, vec![]).0;
+        let rows = after.iter().filter(|d| d.0.starts_with("Acme · W")).count();
+        assert!(rows >= 10, "{rows} rows after searching: {after:?}");
         // the closed box plus the row in the list
         assert_eq!(drawn.iter().filter(|d| d.0 == "Acme · W60").count(), 2, "{drawn:?}");
         assert!(!drawn.iter().any(|d| d.0 == "Acme · W00"), "{drawn:?}");
