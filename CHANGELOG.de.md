@@ -1,5 +1,10 @@
 # Was ist neu?
 
+## 2027.01.01
+
+### Behoben
+- Beim Wetterwechsel in Szenarien und Strecken wird jetzt auch der Anbieter des Wetters freigeschaltet. Vorher fiel das Spiel auf das Standardwetter zurück, wenn der Anbieter noch nicht freigeschaltet war. Bei früher geänderten Szenarien: auf ein anderes Wetter wechseln, speichern und wieder zurück.
+
 ## 2026.12.29
 
 ### Neu
