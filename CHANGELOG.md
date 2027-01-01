@@ -3,7 +3,7 @@
 ## 2027.01.01
 
 ### Fixed
-- Changing the weather of a scenario or route now also enables the weather's provider. Before, the game fell back to the default weather unless the provider was already enabled. For a scenario changed earlier: switch to another weather, save, and switch back.
+- Changing the weather of a scenario or route now also enables the weather's provider. Before, the game fell back to the default weather unless the provider was already enabled. For a scenario or route changed earlier: choose its current weather once more and save.
 
 ## 2026.12.29
 

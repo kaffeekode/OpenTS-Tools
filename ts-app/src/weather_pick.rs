@@ -29,8 +29,9 @@ impl RouteWeather {
         }
     }
 
-    pub fn choose(&mut self, w: WeatherRef, current: Option<&WeatherRef>) {
-        self.choice = (!current.is_some_and(|c| c.same(&w))).then_some(w);
+    /// `unlisted`: the provider of the current weather is not ticked yet, so choosing it again is a change too.
+    pub fn choose(&mut self, w: WeatherRef, current: Option<&WeatherRef>, unlisted: bool) {
+        self.choice = (unlisted || !current.is_some_and(|c| c.same(&w))).then_some(w);
     }
 }
 
@@ -250,13 +251,15 @@ mod tests {
         let (a, b) = (weather("Line", "Cloudy"), weather("Line", "Rain"));
         let mut r = RouteWeather::default();
         r.bind(Path::new("one"));
-        r.choose(b.clone(), Some(&a));
+        r.choose(b.clone(), Some(&a), false);
         r.filter = "x".into();
         r.bind(Path::new("one"));
         assert_eq!(r.choice, Some(b));
         r.bind(Path::new("two"));
         assert!(r.choice.is_none() && r.filter.is_empty());
-        r.choose(a.clone(), Some(&a));
+        r.choose(a.clone(), Some(&a), false);
         assert!(r.choice.is_none());
+        r.choose(a.clone(), Some(&a), true);
+        assert_eq!(r.choice, Some(a));
     }
 }

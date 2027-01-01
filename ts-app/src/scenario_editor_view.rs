@@ -100,6 +100,8 @@ pub(crate) struct FileProps {
     pub time_base: Option<f32>,
     season: Option<String>,
     weather: Option<WeatherRef>,
+    /// The provider of that weather is not ticked in the file: choosing it again does that.
+    weather_unlisted: bool,
     class: String,
 }
 
@@ -266,6 +268,7 @@ impl App {
         ed.file.season = sp::season(&xml);
         ed.file.class = sp::scenario_class(&xml);
         ed.file.weather = ts_core::weather::route_weather(&xml);
+        ed.file.weather_unlisted = ed.file.weather.as_ref().is_some_and(|w| ts_core::weather::lacks_provider(&xml, w));
     }
 
     /// Marks a value of the scenario; the input buffers stay as typed.
@@ -643,7 +646,8 @@ impl App {
             Some(WeatherAction::Rescan) => self.ensure_weather(true),
             Some(WeatherAction::Choose(w)) => {
                 let old = st.ed.file.weather.clone();
-                Self::mark_prop(st, "weather", |m| m.weather = (!old.is_some_and(|o| o.same(&w))).then_some(w));
+                let unlisted = st.ed.file.weather_unlisted;
+                Self::mark_prop(st, "weather", |m| m.weather = (unlisted || !old.is_some_and(|o| o.same(&w))).then_some(w));
             }
             None => {}
         }

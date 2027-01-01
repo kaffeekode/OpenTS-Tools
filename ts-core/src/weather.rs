@@ -119,6 +119,11 @@ pub fn route_weather(xml: &str) -> Option<WeatherRef> {
     Some(WeatherRef { provider: text("Provider")?, product: text("Product")?, id: text("BlueprintID")? })
 }
 
+/// Whether setting `w` again would still change `xml`: its provider is not ticked yet.
+pub fn lacks_provider(xml: &str, w: &WeatherRef) -> bool {
+    with_weather(xml, w).is_some_and(|new| new != xml)
+}
+
 /// `xml` with the weather blueprint replaced. Its provider and product are ticked in `<RBlueprintSetPreLoad>` as
 /// well: without that entry the game falls back to the default weather. Core content needs none.
 pub fn with_weather(xml: &str, w: &WeatherRef) -> Option<String> {
@@ -254,6 +259,9 @@ mod tests {
         let new = with_weather(&xml, &w).unwrap();
         assert_eq!(pairs(&new), [("A&B".to_string(), "Weather".to_string())]);
         assert!(new.contains("d:id=\"42\""), "the new id is unique in the whole file: {new}");
+        // setting the same weather again is only needed while the entry is missing
+        assert!(lacks_provider(&XML.replace("<Z/>", "<RBlueprintSetPreLoad/>"), &route_weather(XML).unwrap()));
+        assert!(!lacks_provider(&new, &w));
         // already ticked, in another case: nothing is added
         assert_eq!(with_weather(&new, &weather("a&b", "weather", "Rain")).unwrap().matches("<iBlueprintLibrary-cBlueprintSetID d:id=").count(), 1);
         // entries of other providers stay
