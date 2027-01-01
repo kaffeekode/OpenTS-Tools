@@ -119,7 +119,13 @@ pub fn route_weather(xml: &str) -> Option<WeatherRef> {
     Some(WeatherRef { provider: text("Provider")?, product: text("Product")?, id: text("BlueprintID")? })
 }
 
-/// `xml` with the weather blueprint replaced.
+/// Whether setting `w` again would still change `xml`: its provider is not ticked yet.
+pub fn lacks_provider(xml: &str, w: &WeatherRef) -> bool {
+    with_weather(xml, w).is_some_and(|new| new != xml)
+}
+
+/// `xml` with the weather blueprint replaced. Its provider and product are ticked in `<RBlueprintSetPreLoad>` as
+/// well: without that entry the game falls back to the default weather. Core content needs none.
 pub fn with_weather(xml: &str, w: &WeatherRef) -> Option<String> {
     let (a, b) = weather_block(xml)?;
     let mut blk = xml[a..b].to_string();
@@ -127,7 +133,11 @@ pub fn with_weather(xml: &str, w: &WeatherRef) -> Option<String> {
         let (s, e, _) = between(&blk, &format!("<{tag}"), &format!("</{tag}>"))?;
         blk.replace_range(s..e, &val.replace('&', "&amp;").replace('<', "&lt;").replace('>', "&gt;"));
     }
-    Some(format!("{}{}{}", &xml[..a], blk, &xml[b..]))
+    let new = format!("{}{}{}", &xml[..a], blk, &xml[b..]);
+    if w.provider.eq_ignore_ascii_case("Kuju") && w.product.eq_ignore_ascii_case("RailSimulatorCore") {
+        return Some(new);
+    }
+    Some(crate::providers_edit::tick(&new, &[(w.provider.clone(), w.product.clone())]).0)
 }
 
 /// Weather blueprints found as loose files below `assets`: every `Weather` folder that is a direct
@@ -239,6 +249,25 @@ mod tests {
         assert_eq!(route_weather(&new).unwrap(), clear());
         assert!(new.ends_with("<Z/></a>"));
         assert!(with_weather("<a/>", &clear()).is_none());
+    }
+
+    #[test]
+    fn enables_the_provider_of_the_weather() {
+        let pairs = crate::providers_edit::ticked;
+        let xml = XML.replace("<Z/>", "<RBlueprintSetPreLoad/><Z d:id=\"40\"/>");
+        let w = weather("A&B", "Weather", "Sun");
+        let new = with_weather(&xml, &w).unwrap();
+        assert_eq!(pairs(&new), [("A&B".to_string(), "Weather".to_string())]);
+        assert!(new.contains("d:id=\"42\""), "the new id is unique in the whole file: {new}");
+        // setting the same weather again is only needed while the entry is missing
+        assert!(lacks_provider(&XML.replace("<Z/>", "<RBlueprintSetPreLoad/>"), &route_weather(XML).unwrap()));
+        assert!(!lacks_provider(&new, &w));
+        // already ticked, in another case: nothing is added
+        assert_eq!(with_weather(&new, &weather("a&b", "weather", "Rain")).unwrap().matches("<iBlueprintLibrary-cBlueprintSetID d:id=").count(), 1);
+        // entries of other providers stay
+        assert_eq!(pairs(&with_weather(&new, &weather("AP", "Weather", "Rain")).unwrap()).len(), 2);
+        // core content needs no entry
+        assert!(with_weather(&xml, &weather("Kuju", "RailSimulatorCore", "Default")).unwrap().contains("<RBlueprintSetPreLoad/>"));
     }
 
     fn weather(provider: &str, product: &str, name: &str) -> WeatherRef {

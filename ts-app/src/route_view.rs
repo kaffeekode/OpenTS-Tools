@@ -653,9 +653,9 @@ impl App {
         }
 
         self.ensure_weather(false);
-        let current = std::fs::read(dir.join("RouteProperties.xml"))
-            .ok()
-            .and_then(|b| ts_core::weather::route_weather(&String::from_utf8_lossy(&b)));
+        let xml = std::fs::read(dir.join("RouteProperties.xml")).map(|b| String::from_utf8_lossy(&b).into_owned()).unwrap_or_default();
+        let current = ts_core::weather::route_weather(&xml);
+        let unlisted = current.as_ref().is_some_and(|w| ts_core::weather::lacks_provider(&xml, w));
         let mut set_weather: Option<ts_core::weather::WeatherRef> = None;
         theme::titled_card(ui, &tr("Wetter der Strecke"), &tr("Ändert das Wetter-Blueprint in RouteProperties.xml (lose Strecken; .bak, .MD5 wird gelöscht). Gelistet werden Wetterdateien aus Assets, auch aus .ap-Archiven."), |ui| {
             self.route_weather.bind(&dir);
@@ -669,14 +669,14 @@ impl App {
                 enabled: current.is_some(),
                 loading: self.weather_loading,
             };
-            let changed = choice.as_ref().filter(|w| current.as_ref().is_some_and(|c| !c.same(w)));
+            let changed = choice.as_ref().filter(|w| current.as_ref().is_some_and(|c| unlisted || !c.same(w)));
             let action = card.show(ui, &mut self.route_weather.filter, |ui| {
                 if ui.add_enabled_ui(changed.is_some(), |ui| theme::primary_button(ui, &tr("Setzen"))).inner.clicked() {
                     set_weather = changed.cloned();
                 }
             });
             match action {
-                Some(WeatherAction::Choose(w)) => self.route_weather.choose(w, current.as_ref()),
+                Some(WeatherAction::Choose(w)) => self.route_weather.choose(w, current.as_ref(), unlisted),
                 Some(WeatherAction::Rescan) => self.ensure_weather(true),
                 None => {}
             }

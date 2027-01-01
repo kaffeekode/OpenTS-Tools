@@ -87,14 +87,15 @@ pub fn add_missing_preloads(xml: &str, sets: &[(String, String)]) -> (String, us
                 let a = e.find(&format!("<{t} "))?;
                 let from = e[a..].find('>')? + a + 1;
                 let to = e[from..].find('<')? + from;
-                Some(e[from..to].trim().to_lowercase())
+                Some(e[from..to].trim().replace("&lt;", "<").replace("&gt;", ">").replace("&amp;", "&").to_lowercase())
             };
             Some((tag("Provider")?, tag("Product")?))
         })
         .collect();
-    let mut next_id = block
+    // Above every id of the whole file, also when the list is still empty.
+    let mut next_id = xml
         .match_indices("d:id=\"")
-        .filter_map(|(i, _)| block[i + 6..].split('"').next()?.parse::<u64>().ok())
+        .filter_map(|(i, _)| xml[i + 6..].split('"').next()?.parse::<u64>().ok())
         .max()
         .unwrap_or(0);
     let esc = |s: &str| s.replace('&', "&amp;").replace('<', "&lt;").replace('>', "&gt;");

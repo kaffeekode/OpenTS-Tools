@@ -75,6 +75,13 @@ pub(crate) fn msg_bar_with(ui: &mut egui::Ui, msg: &mut Msg, action: Option<&str
                 // long texts (e.g. two results after a save) wrap beside the buttons
                 ui.vertical(|ui| {
                     ui.set_width(text_width);
+                    // a single line sits in the middle of the row, level with the icon and the buttons
+                    let font = egui::TextStyle::Body.resolve(ui.style());
+                    let text_height = ui.painter().layout(text.clone(), font, c, text_width).size().y;
+                    let row = ui.spacing().interact_size.y;
+                    if text_height < row {
+                        ui.add_space((row - text_height) / 2.0);
+                    }
                     // a very long report scrolls instead of pushing the page away
                     egui::ScrollArea::vertical().id_salt("msg_text").max_height(msg_bar_max_text(ui)).auto_shrink([false, true]).show(ui, |ui| {
                         ui.add(egui::Label::new(RichText::new(text).color(c)).wrap());
@@ -780,6 +787,31 @@ mod tests {
             });
             out.textures_delta.clear();
         }
+    }
+
+    #[test]
+    fn a_short_message_is_level_with_its_button() {
+        let ctx = egui::Context::default();
+        let mut centres = Vec::new();
+        // twice: the first frame only measures
+        for _ in 0..2 {
+            let mut out = ctx.run_ui(Default::default(), |ui| {
+                let r = egui::Rect::from_min_size(egui::pos2(0.0, 0.0), egui::vec2(900.0, 400.0));
+                let mut child = ui.new_child(egui::UiBuilder::new().max_rect(r));
+                msg_bar_with(&mut child, &mut Some(("Gespeichert".into(), true)), Some("Rückgängig"));
+            });
+            centres = out
+                .shapes
+                .iter()
+                .filter_map(|s| match &s.shape {
+                    egui::epaint::Shape::Text(t) if t.galley.text() != "✕" => Some((t.galley.text().to_string(), t.pos.y + t.galley.rect.center().y)),
+                    _ => None,
+                })
+                .collect();
+            out.textures_delta.clear();
+        }
+        let at = |text: &str| centres.iter().find(|c| c.0 == text).unwrap_or_else(|| panic!("{text} not drawn: {centres:?}")).1;
+        assert!((at("Gespeichert") - at("↶ Rückgängig")).abs() < 1.5, "{centres:?}");
     }
 
     fn entry(folder: &str, name: &str) -> ts_core::tools::ScenarioEntry {
